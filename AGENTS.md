@@ -1,0 +1,124 @@
+# AGENTS.md — `blip` Terminal Bandwidth & Latency Monitor
+
+## 1. Project Overview & Core Constraints
+`blip` is a zero-dependency Terminal User Interface (TUI) internet speed test and historical bandwidth monitor written in Python.
+
+- **Strict Zero-Dependency Rule:** Use **only** the Python 3 standard library (`curses`, `http.client`, `json`, `sqlite3`, `ssl`, `subprocess`, `threading`, `socket`, `ast`, `re`, `os`, `platform`, `time`, `datetime`, `pathlib`). Never add `pip` packages (`requests`, `rich`, `textual`, `psutil`, etc.).
+- **Single-File Architecture:** Keep the application self-contained in `blip.py` so it can be run directly (`python3 blip.py`) or packaged cleanly as a standalone script.
+- **Non-Blocking UI & Thread Safety:**
+  - All network I/O (`_fetch_network_meta`, `run_speed_test_worker`) must run in daemon threads.
+  - Guard all shared UI/telemetry attributes with `self.state_lock` (`threading.Lock`).
+  - Guard all SQLite operations in `HistoryStore` with `self.lock` (`threading.Lock`) and `check_same_thread=False`.
+- **Fast Escape Key Handling:** Set `os.environ.setdefault("ESCDELAY", "25")` before `curses.wrapper(...)` so `[Esc]` closes modals immediately without terminal delay.
+
+---
+
+## 2. Visual Identity & Color System
+`blip` uses a high-contrast semantic color palette (256-color indices with automatic 16-color ANSI fallbacks in `_setup_colors()`):
+
+| Constant | 256-Color | Fallback | Semantic Role |
+| :--- | :---: | :---: | :--- |
+| `C_ACCENT` | `39` (Electric Sky Blue) | `COLOR_CYAN` | Interface, VPN, Edge Node, borders, active UI accents, signature URL |
+| `C_DOWN` | `42` (Emerald Green) | `COLOR_GREEN` | Download card, download throughput, download sparkline, active download phase |
+| `C_UP` | `141` (Soft Violet) | `COLOR_MAGENTA` | Upload card, upload throughput, upload sparkline, active upload phase |
+| `C_WARN` | `214` (Warm Amber) | `COLOR_YELLOW` | Latency/Ping card, active ping phase, Privacy Mode alerts, terminal-too-small header, signature heart (`♥`) |
+| `C_MUTED` | `244` (Slate Gray) | `COLOR_WHITE` | Field labels, inactive bars, secondary metadata, borders/headers |
+| `C_SELECT` | `255` on `237` | `BLACK` on `CYAN` | Selected row highlight in `TEST HISTORY` |
+| `C_WHITE` | `255` (Platinum White) | `COLOR_WHITE` | Idle logo, `CONNECTION PROFILE` box border, ISP/Location text |
+
+### Branding & Header Signature
+- **Logo:** Compact 5-row ANSI Shadow wordmark (`██╗`, `██║`, `██████╗`, `╚═════╝`) at `(y=1..5, x=margin)`.
+  - Animated status dot (`LOGO_DOTS = ("·", "▪", "■", "▪")`) replaces `●` while testing.
+  - 3-row animated equalizer (`PULSE_BARS`) renders beside the logo during active tests.
+- **Creator Signature:** Rendered directly beneath the logo on `y=6, x=margin`:
+  - `made with ` (`C_MUTED`) + `♥` (`C_WARN | A_BOLD`) + ` by ` (`C_MUTED`) + `piccogeek.com` (`C_ACCENT`).
+
+---
+
+## 3. Layout Architecture & Terminal Resizing
+All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─╯`) via `draw_box()`.
+
+1. **Terminal Dimension Guard (`min_w = 82`, `min_h = 27`):**
+   - If `max_x < 82` or `max_y < 27`, render a `top`/`htop`-style centered readout:
+     - `Terminal window too small` (`C_WARN | A_BOLD`)
+     - `Current : {max_x}x{max_y}` (`C_WHITE | A_BOLD`)
+     - `Minimum : 82x27` (`C_MUTED`)
+   - If `max_y < 4` (e.g., extreme `tmux` split), fall back to a single centered line: `Terminal too small: {max_x}x{max_y} (min 82x27)`.
+   - Drain burst `curses.KEY_RESIZE` events in `_handle_resize()` and call `curses.update_lines_cols()` to prevent `tmux` pane-zoom artifacts.
+2. **Header (`y=1..6`):**
+   - Left: 5-row logo + row 6 signature.
+   - Center: Optional `🔒 PRIVACY MODE ACTIVE` banner (`y=1`), subtitle (`y=2`), `Interface` (`y=3`), `VPN` (`y=4`), `Payload` (`y=5`).
+   - Right (when `max_x >= 98`): 5-line `SPEED TRENDS` box (`y=1..5`) showing `↓` and `↑` Unicode sparklines (`▁▂▃▄▅▆▇█`), max peaks, and a `▲` cursor synced to `self.selected_idx`.
+3. **Option A Two-Column Profile Split (`y=7..12`, `h=6`):**
+   - Left (`CONNECTION PROFILE`, `C_WHITE` border): `ISP` (with ASN), `Location`, `Interface` + `LAN` IP, `VPN`.
+   - Right (`EDGE & ROUTE`, `C_ACCENT` border): `Node` (`IATA (City, CC)`), `Server`, `Protocol` (`HTTP/1.1 • TLS 1.3`), `Public IP`.
+   - **Rule:** Never display `"None"` or `"N/A"` for `VPN` when inactive — leave the value blank.
+4. **Metric Cards (`y=13..16`, `h=4`):**
+   - Three equal-width cards: `LATENCY` (`C_WARN`), `DOWNLOAD (XX MB)` (`C_DOWN`), `UPLOAD (XX MB)` (`C_UP`).
+   - During testing, prefix the active phase's card title with `▸ ` and bold its border.
+5. **Progress Bar & Status (`y=17..19`):**
+   - Sub-character precision horizontal bar using eighth-blocks (`H_EIGHTHS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")`) + `░` track.
+   - Renders 2 rows tall (`thick_rows = 2`) when `max_y >= 30`, and 1 row tall when `27 <= max_y < 30`.
+   - Live status line immediately below with `◉` (testing) or `●` (idle/done).
+6. **History Browser (`y=hist_y .. max_y - 3`):**
+   - Summary stats bar (`Runs`, `Avg ↓`, `Avg ↑`, `Peak ↓`).
+   - Color-coded columns: `#`, `Date & Time`, `Ping`, `Down`, `Up`, `Size ↓/↑`, `Interface`, `VPN`, `ISP & Location`.
+   - Bottom preview bar showing selected run's ISP, Edge Node, Interface, and active VPN.
+7. **Detail Modal (`_draw_detail_modal`):**
+   - Triggered via `[Enter]`, centered overlay (`fill_bg=True`) showing full metadata including Public IP, payload sizes, and `[←/↑]` / `[→/↓]` run stepping.
+
+---
+
+## 4. Network Engine & Data Schema
+
+### Speed Test Pipeline
+- **Payload Presets (`SIZE_PRESETS`):**
+  1. `25 MB` (Default): 25 MB download / 10 MB upload
+  2. `50 MB`: 50 MB download / 20 MB upload
+  3. `100 MB`: 100 MB download / 25 MB upload
+- **Primary Target (`speed.cloudflare.com`):**
+  - Metadata: `GET /meta` (extracts `asn`, `asOrganization`, `city`, `region`, `country`, `clientIp`, `colo`, and negotiated TLS version).
+  - Latency: Warmup `GET /__down?bytes=0`, followed by 4 timed requests; record median RTT in ms.
+  - Download: Stream `GET /__down?bytes={down_bytes}` in 64 KB chunks with live Mbps updates.
+  - Upload: Stream `POST /__up` (`application/octet-stream`) in 128 KB chunks with live Mbps updates.
+- **Automatic Fallback (on HTTP 403 / WAF block):**
+  - Metadata via `ipinfo.io/json`; ping and ranged download via `nbg1-speed.hetzner.com/100MB.bin`; upload via `postman-echo.com/post`.
+
+### Interface, VPN & Edge Normalization
+- **Interface vs. VPN Decoupling (`_detect_local_interface`):**
+  - Inspect `/proc/net/route` & `/sys/class/net` (Linux) or `route -n get 1.1.1.1` & `ifconfig` (macOS).
+  - Separate physical interfaces (`en*`, `eth*`, `wl*`, `wwan*`) from tunnel interfaces (`VPN_PREFIXES`: `utun`, `tun`, `tap`, `wg`, `tailscale`, `ppp`, `ipsec`, `zt`, `nordlynx`, `proton`, `mullvad`).
+  - Maintain backwards compatibility with older DB rows formatted as `"Wi-Fi (en0) + VPN(utun0)"` via `_split_legacy_iface_vpn()`.
+- **Edge Node Coercion (`parse_colo_info`):**
+  - Cloudflare's `colo` field may arrive as a `dict`, a JSON string, a Python literal dict string, or a 3-letter IATA string. Always normalize into `(iata_code, "IATA (City, CC)")` using `IATA_CITIES` as a fallback lookup table.
+
+### SQLite Storage (`~/.blip/history.db`)
+- Table `results`: `id`, `tested_at`, `ping_ms`, `download_mbps`, `upload_mbps`, `isp`, `location`, `ip`, `iface`, `vpn`, `down_mb`, `up_mb`, `edge`.
+- Any new columns must be added via idempotent `ALTER TABLE` checks in `HistoryStore._init_and_migrate()` so existing user databases upgrade seamlessly.
+
+---
+
+## 5. Privacy Mode & Keybindings
+- **Privacy Mode (`[P]`):** Must redact PII across **all** surfaces (header boxes, history table, selected-run footer, and detail modal):
+  - ISP → `ISP Hidden` / `ISP Hidden (AS•••••)`
+  - Location → `Location Hidden`
+  - Public IP & LAN IP → `•••.•••.•••.•••`
+  - Interface → Keep media type (`Wi-Fi`, `Ethernet`), mask device name as `(•••)`
+  - VPN → `•••` (only if a VPN was active; otherwise remain blank)
+  - Edge Node → `••• (Location Hidden)`
+- **Keybindings:**
+  - `R`: Start speed test (ignored if already running)
+  - `S`: Cycle payload size (`25 MB` → `50 MB` → `100 MB`)
+  - `Enter`: Open run details modal (`Esc`, `Enter`, `Q`, `C` to close)
+  - `↑` / `↓`: Browse history rows (`←` / `→` also step runs inside modal)
+  - `P`: Toggle Privacy Mode
+  - `D`: Delete selected run from SQLite
+  - `Q`: Quit application
+
+---
+
+## 6. Coding Conventions for Agents
+- Keep all `curses` writes routed through `self.put(y, x, text, attr, max_w)` so out-of-bounds terminal writes are safely clipped and never raise `curses.error`.
+- Preserve exact column alignment when adding fields to `CONNECTION PROFILE`, `EDGE & ROUTE`, `_draw_detail_modal`, or the `TEST HISTORY` table.
+- When modifying UI row heights, verify that `hist_h = max_y - hist_y - 2` leaves at least 2 visible history rows at the minimum `82x27` terminal size.
+

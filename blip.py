@@ -1,0 +1,1465 @@
+import ast
+import curses
+import http.client
+import json
+import os
+import platform
+import re
+import socket
+import sqlite3
+import ssl
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+DB_PATH = Path.home() / ".blip" / "history.db"
+
+LOGO_DOTS = ("·", "▪", "■", "▪")
+PULSE_BARS = (
+    ("  ▁", " ▃▅", "▂▆█"),
+    (" ▁ ", "▃▅▂", "▆█▄"),
+    ("▁  ", "▅▂▄", "█▄▆"),
+    (" ▁ ", "▂▄▆", "▄▆█"),
+)
+H_EIGHTHS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
+SPARK_BARS = ("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
+
+# (Label, Download Bytes, Upload Bytes) — Index 0 is the default
+SIZE_PRESETS = (
+    ("25 MB", 25_000_000, 10_000_000),
+    ("50 MB", 50_000_000, 20_000_000),
+    ("100 MB", 100_000_000, 25_000_000),
+)
+
+# Common Cloudflare PoP IATA codes -> City, CCA2
+IATA_CITIES = {
+    # India
+    "AMD": "Ahmedabad, IN",
+    "BBI": "Bhubaneswar, IN",
+    "BLR": "Bengaluru, IN",
+    "BOM": "Mumbai, IN",
+    "CCU": "Kolkata, IN",
+    "COK": "Kochi, IN",
+    "DEL": "New Delhi, IN",
+    "GAU": "Guwahati, IN",
+    "HYD": "Hyderabad, IN",
+    "IXC": "Chandigarh, IN",
+    "JAI": "Jaipur, IN",
+    "LKO": "Lucknow, IN",
+    "MAA": "Chennai, IN",
+    "NAG": "Nagpur, IN",
+    "PAT": "Patna, IN",
+    "PNQ": "Pune, IN",
+    "VTZ": "Visakhapatnam, IN",
+    # Asia-Pacific & Middle East
+    "BKK": "Bangkok, TH",
+    "CGK": "Jakarta, ID",
+    "DOH": "Doha, QA",
+    "DXB": "Dubai, AE",
+    "HKG": "Hong Kong, HK",
+    "ICN": "Seoul, KR",
+    "KUL": "Kuala Lumpur, MY",
+    "MNL": "Manila, PH",
+    "NRT": "Tokyo, JP",
+    "SIN": "Singapore, SG",
+    "SYD": "Sydney, AU",
+    "TPE": "Taipei, TW",
+    # Europe
+    "AMS": "Amsterdam, NL",
+    "ARN": "Stockholm, SE",
+    "CDG": "Paris, FR",
+    "DUB": "Dublin, IE",
+    "FRA": "Frankfurt, DE",
+    "LHR": "London, GB",
+    "MAD": "Madrid, ES",
+    "MRS": "Marseille, FR",
+    "MXP": "Milan, IT",
+    "WAW": "Warsaw, PL",
+    "ZRH": "Zurich, CH",
+    # Americas & Africa
+    "ATL": "Atlanta, US",
+    "DFW": "Dallas, US",
+    "EWR": "Newark, US",
+    "GRU": "São Paulo, BR",
+    "IAD": "Ashburn, US",
+    "JNB": "Johannesburg, ZA",
+    "LAX": "Los Angeles, US",
+    "MIA": "Miami, US",
+    "ORD": "Chicago, US",
+    "SEA": "Seattle, US",
+    "SJC": "San Jose, US",
+    "YYZ": "Toronto, CA",
+}
+
+VPN_PREFIXES = (
+    "utun",
+    "tun",
+    "tap",
+    "wg",
+    "tailscale",
+    "ppp",
+    "ipsec",
+    "zt",
+    "nordlynx",
+    "proton",
+    "mullvad",
+)
+
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Origin": "https://speed.cloudflare.com",
+    "Referer": "https://speed.cloudflare.com/",
+    "Cache-Control": "no-cache",
+}
+
+
+def parse_colo_info(colo_raw: object) -> tuple[str, str]:
+    """
+    Normalizes Cloudflare's `colo` field (dict, JSON/dict string, or 3-letter IATA string)
+    into `(iata_code, formatted_display)` e.g. `('HYD', 'HYD (Hyderabad, IN)')`.
+    """
+    if colo_raw is None:
+        return "--", "Detecting..."
+
+    data: dict | None = None
+    if isinstance(colo_raw, dict):
+        data = colo_raw
+    elif isinstance(colo_raw, str):
+        s = colo_raw.strip()
+        if not s or s in ("--", "None", "null"):
+            return "--", "Detecting..."
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    data = parsed
+            except Exception:
+                try:
+                    parsed = ast.literal_eval(s)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                except Exception:
+                    pass
+
+    if data is not None:
+        iata = str(data.get("iata") or data.get("code") or "").strip().upper()
+        city = str(data.get("city") or "").strip()
+        cca2 = str(data.get("cca2") or data.get("country") or "").strip().upper()
+        if iata:
+            if city and cca2:
+                return iata, f"{iata} ({city}, {cca2})"
+            if city:
+                return iata, f"{iata} ({city})"
+            mapped = IATA_CITIES.get(iata)
+            return iata, (f"{iata} ({mapped})" if mapped else iata)
+
+    code = str(colo_raw).strip()
+    upper = code.upper()
+    if upper == "FALLBACK":
+        return "Fallback", "Fallback (ipinfo.io)"
+    if upper == "HETZNER":
+        return "HETZNER", "NBG1 (Nuremberg, DE)"
+    # Already formatted like "HYD (Hyderabad, IN)"
+    if len(upper) > 4 and upper[3] == " " and "(" in code:
+        return upper[:3], code
+    mapped = IATA_CITIES.get(upper)
+    return upper, (f"{upper} ({mapped})" if mapped else code)
+
+
+def format_edge_node(colo_raw: object, privacy: bool = False) -> str:
+    """Formats edge node info and respects Privacy Mode."""
+    if privacy:
+        return "••• (Location Hidden)"
+    _, display = parse_colo_info(colo_raw)
+    return display
+
+
+class HistoryStore:
+    """Thread-safe local SQLite storage with automatic schema migration."""
+
+    def __init__(self, db_path: Path = DB_PATH) -> None:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._init_and_migrate()
+
+    def _init_and_migrate(self) -> None:
+        with self.lock:
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tested_at TEXT NOT NULL,
+                    ping_ms REAL NOT NULL,
+                    download_mbps REAL NOT NULL,
+                    upload_mbps REAL NOT NULL,
+                    isp TEXT DEFAULT 'Unknown',
+                    location TEXT DEFAULT 'Unknown',
+                    ip TEXT DEFAULT '',
+                    iface TEXT DEFAULT 'Unknown',
+                    vpn TEXT DEFAULT '',
+                    down_mb REAL DEFAULT 25.0,
+                    up_mb REAL DEFAULT 10.0,
+                    edge TEXT DEFAULT '--'
+                )
+                """
+            )
+            cols = {row[1] for row in self.conn.execute("PRAGMA table_info(results)")}
+            migrations = {
+                "isp": "ALTER TABLE results ADD COLUMN isp TEXT DEFAULT 'Unknown'",
+                "location": "ALTER TABLE results ADD COLUMN location TEXT DEFAULT 'Unknown'",
+                "ip": "ALTER TABLE results ADD COLUMN ip TEXT DEFAULT ''",
+                "iface": "ALTER TABLE results ADD COLUMN iface TEXT DEFAULT 'Unknown'",
+                "vpn": "ALTER TABLE results ADD COLUMN vpn TEXT DEFAULT ''",
+                "down_mb": "ALTER TABLE results ADD COLUMN down_mb REAL DEFAULT 25.0",
+                "up_mb": "ALTER TABLE results ADD COLUMN up_mb REAL DEFAULT 10.0",
+                "edge": "ALTER TABLE results ADD COLUMN edge TEXT DEFAULT '--'",
+            }
+            for col_name, ddl in migrations.items():
+                if col_name not in cols:
+                    self.conn.execute(ddl)
+            self.conn.commit()
+
+    def save(
+        self,
+        ping_ms: float,
+        down_mbps: float,
+        up_mbps: float,
+        isp: str,
+        location: str,
+        ip: str,
+        iface: str,
+        vpn: str,
+        down_mb: float,
+        up_mb: float,
+        edge: str,
+    ) -> None:
+        tested_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO results (
+                    tested_at, ping_ms, download_mbps, upload_mbps,
+                    isp, location, ip, iface, vpn, down_mb, up_mb, edge
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tested_at,
+                    round(ping_ms, 1),
+                    round(down_mbps, 2),
+                    round(up_mbps, 2),
+                    str(isp or "Unknown"),
+                    str(location or "Unknown"),
+                    str(ip or ""),
+                    str(iface or "Unknown"),
+                    str(vpn or ""),
+                    round(down_mb, 1),
+                    round(up_mb, 1),
+                    str(edge or "--"),
+                ),
+            )
+            self.conn.commit()
+
+    def fetch_all(self) -> list[tuple]:
+        with self.lock:
+            cur = self.conn.execute(
+                """
+                SELECT id, tested_at, ping_ms, download_mbps, upload_mbps,
+                       COALESCE(isp, 'Unknown'), COALESCE(location, 'Unknown'),
+                       COALESCE(ip, ''), COALESCE(iface, 'Unknown'),
+                       COALESCE(vpn, ''), COALESCE(down_mb, 25.0),
+                       COALESCE(up_mb, 10.0), COALESCE(edge, '--')
+                FROM results
+                ORDER BY id DESC
+                """
+            )
+            return cur.fetchall()
+
+    def delete(self, row_id: int) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM results WHERE id = ?", (row_id,))
+            self.conn.commit()
+
+
+class BlipTUI:
+    C_ACCENT = 1    # Electric Sky Blue (Interface, Edge & UI Accents)
+    C_DOWN = 2      # Emerald Green (Download)
+    C_UP = 3        # Soft Violet (Upload)
+    C_WARN = 4      # Warm Amber (Latency / Ping & Alerts)
+    C_MUTED = 5     # Slate Gray
+    C_SELECT = 6    # Selected Row Highlight
+    C_WHITE = 7     # Crisp Platinum White (Logo, Connection Profile, ISP Column)
+
+    def __init__(self, stdscr: curses.window) -> None:
+        self.stdscr = stdscr
+        self.store = HistoryStore()
+        self.rows: list[tuple] = []
+        self.selected_idx = 0
+        self.scroll_offset = 0
+
+        self.is_testing = False
+        self.privacy_mode = False
+        self.detail_modal_open = False
+        self.size_preset_idx = 0  # Default: 25 MB
+
+        self.phase = "idle"  # idle | ping | download | upload | done | error
+        self.anim_tick = 0
+        self.progress = 0.0
+        self.status = "Ready — Press [r] to run speed test"
+        self.ping_val = "--"
+        self.down_val = "--"
+        self.up_val = "--"
+        self.last_down_mb = SIZE_PRESETS[0][1] / 1_000_000
+        self.last_up_mb = SIZE_PRESETS[0][2] / 1_000_000
+
+        # Connection & Edge Metadata
+        self.isp = "Detecting ISP..."
+        self.asn = ""
+        self.location = "Detecting location..."
+        self.ip = "..."
+        self.colo_code = "--"
+        self.colo_display = "Detecting..."
+        self.edge_server = "speed.cloudflare.com (Anycast)"
+        self.tls_version = "TLS 1.3"
+        self.iface_summary = "Detecting..."
+        self.iface_type = "Unknown"
+        self.vpn_name = ""
+        self.lan_ip = "..."
+
+        self.state_lock = threading.Lock()
+        self._setup_colors()
+        self.stdscr.timeout(80)
+        self.reload_history()
+
+        threading.Thread(target=self._fetch_network_meta, daemon=True).start()
+
+    def _setup_colors(self) -> None:
+        curses.curs_set(0)
+        curses.use_default_colors()
+        if curses.COLORS >= 256:
+            curses.init_pair(self.C_ACCENT, 39, -1)
+            curses.init_pair(self.C_DOWN, 42, -1)
+            curses.init_pair(self.C_UP, 141, -1)
+            curses.init_pair(self.C_WARN, 214, -1)
+            curses.init_pair(self.C_MUTED, 244, -1)
+            curses.init_pair(self.C_SELECT, 255, 237)
+            curses.init_pair(self.C_WHITE, 255, -1)
+        else:
+            curses.init_pair(self.C_ACCENT, curses.COLOR_CYAN, -1)
+            curses.init_pair(self.C_DOWN, curses.COLOR_GREEN, -1)
+            curses.init_pair(self.C_UP, curses.COLOR_MAGENTA, -1)
+            curses.init_pair(self.C_WARN, curses.COLOR_YELLOW, -1)
+            curses.init_pair(self.C_MUTED, curses.COLOR_WHITE, -1)
+            curses.init_pair(self.C_SELECT, curses.COLOR_BLACK, curses.COLOR_CYAN)
+            curses.init_pair(self.C_WHITE, curses.COLOR_WHITE, -1)
+
+    def _active_color(self, phase: str) -> int:
+        if phase == "ping":
+            return self.C_WARN
+        if phase in ("download", "done"):
+            return self.C_DOWN
+        if phase == "upload":
+            return self.C_UP
+        if phase == "error":
+            return self.C_WARN
+        return self.C_WHITE
+
+    def reload_history(self) -> None:
+        self.rows = self.store.fetch_all()
+        if self.rows:
+            self.selected_idx = min(self.selected_idx, len(self.rows) - 1)
+        else:
+            self.selected_idx = 0
+            self.detail_modal_open = False
+
+    def _classify_physical_iface(self, iface: str, sys_name: str) -> tuple[str, str]:
+        low = iface.lower()
+        if not iface:
+            return "Default Route", "Network"
+        if sys_name == "Linux" and (Path(f"/sys/class/net/{iface}/wireless").exists() or low.startswith("wl")):
+            return f"Wi-Fi ({iface})", "Wi-Fi"
+        if sys_name == "Darwin":
+            iface_type = "Wi-Fi" if iface == "en0" else ("Ethernet" if iface.startswith("en") else "Network")
+            try:
+                ports = subprocess.check_output(
+                    ["networksetup", "-listallhardwareports"], stderr=subprocess.DEVNULL, text=True, timeout=2
+                )
+                m = re.search(rf"Hardware Port:\s*(.+?)\nDevice:\s*{re.escape(iface)}\b", ports)
+                if m:
+                    port_name = m.group(1).strip()
+                    iface_type = (
+                        "Wi-Fi"
+                        if "Wi-Fi" in port_name
+                        else ("Ethernet" if "Ethernet" in port_name or "LAN" in port_name else port_name)
+                    )
+            except Exception:
+                pass
+            return f"{iface_type} ({iface})", iface_type
+        if low.startswith(("en", "eth")):
+            return f"Ethernet ({iface})", "Ethernet"
+        if low.startswith(("wwan", "rmnet", "usb")):
+            return f"Cellular ({iface})", "Cellular"
+        return iface, "Network"
+
+    def _detect_local_interface(self) -> tuple[str, str, str, str]:
+        """
+        Detects active physical interface and VPN tunnel separately.
+        Returns `(iface_summary, iface_type, vpn_name, lan_ip)` where `vpn_name` is `""` if no VPN is active.
+        """
+        lan_ip = "Unavailable"
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(1.0)
+            sock.connect(("1.1.1.1", 80))
+            lan_ip = sock.getsockname()[0]
+            sock.close()
+        except Exception:
+            pass
+
+        sys_name = platform.system()
+        default_iface = ""
+        physical_fallback = ""
+        active_tunnels: list[str] = []
+
+        if sys_name == "Linux":
+            try:
+                with open("/proc/net/route", encoding="utf-8") as f:
+                    for line in f.readlines()[1:]:
+                        parts = line.strip().split()
+                        if len(parts) >= 4 and parts[1] == "00000000" and (int(parts[3], 16) & 2):
+                            cand = parts[0]
+                            if not default_iface:
+                                default_iface = cand
+                            if not cand.lower().startswith(VPN_PREFIXES) and not physical_fallback:
+                                physical_fallback = cand
+            except Exception:
+                pass
+
+            if not default_iface:
+                try:
+                    out = subprocess.check_output(
+                        ["ip", "route", "get", "1.1.1.1"], stderr=subprocess.DEVNULL, text=True, timeout=2
+                    )
+                    m = re.search(r"\bdev\s+(\S+)", out)
+                    if m:
+                        default_iface = m.group(1)
+                except Exception:
+                    pass
+
+            try:
+                for net_if in sorted(os.listdir("/sys/class/net")):
+                    if net_if == "lo":
+                        continue
+                    oper = Path(f"/sys/class/net/{net_if}/operstate")
+                    state = oper.read_text().strip() if oper.exists() else "unknown"
+                    if net_if.lower().startswith(VPN_PREFIXES):
+                        if state in ("up", "unknown"):
+                            active_tunnels.append(net_if)
+                    elif not physical_fallback and state == "up":
+                        physical_fallback = net_if
+            except Exception:
+                pass
+
+        elif sys_name == "Darwin":
+            try:
+                out = subprocess.check_output(
+                    ["route", "-n", "get", "1.1.1.1"], stderr=subprocess.DEVNULL, text=True, timeout=2
+                )
+                m = re.search(r"interface:\s*(\S+)", out)
+                if m:
+                    default_iface = m.group(1)
+            except Exception:
+                pass
+
+            try:
+                if_out = subprocess.check_output(
+                    ["ifconfig"], stderr=subprocess.DEVNULL, text=True, timeout=2
+                )
+                cur_if = ""
+                for line in if_out.splitlines():
+                    if line and not line[0].isspace():
+                        cur_if = line.split(":", 1)[0]
+                    elif cur_if and "inet " in line and "127.0.0.1" not in line:
+                        if cur_if.lower().startswith(VPN_PREFIXES):
+                            if cur_if not in active_tunnels:
+                                active_tunnels.append(cur_if)
+                        elif not physical_fallback and cur_if.startswith("en"):
+                            physical_fallback = cur_if
+            except Exception:
+                pass
+
+        vpn_name = ""
+        phys_iface = default_iface
+
+        if default_iface.lower().startswith(VPN_PREFIXES):
+            vpn_name = default_iface
+            phys_iface = physical_fallback
+        elif active_tunnels:
+            vpn_name = active_tunnels[0]
+
+        if phys_iface:
+            iface_summary, iface_type = self._classify_physical_iface(phys_iface, sys_name)
+        elif vpn_name:
+            iface_summary, iface_type = "Tunnel Route", "Tunnel"
+        else:
+            iface_summary, iface_type = "Default Route", "Network"
+
+        return iface_summary, iface_type, vpn_name, lan_ip
+
+    def _https_conn(self, host: str, timeout: float = 20.0) -> http.client.HTTPSConnection:
+        ctx = ssl.create_default_context()
+        return http.client.HTTPSConnection(host, timeout=timeout, context=ctx)
+
+    def _extract_tls_version(self, conn: http.client.HTTPSConnection) -> str:
+        try:
+            if conn.sock and hasattr(conn.sock, "version"):
+                ver = conn.sock.version()
+                if ver:
+                    return str(ver).replace("TLSv", "TLS ")
+        except Exception:
+            pass
+        return "TLS 1.3"
+
+    def _fetch_network_meta(self) -> None:
+        summary, iface_type, vpn_name, lan_ip = self._detect_local_interface()
+        with self.state_lock:
+            self.iface_summary = summary
+            self.iface_type = iface_type
+            self.vpn_name = vpn_name
+            self.lan_ip = lan_ip
+
+        try:
+            conn = self._https_conn("speed.cloudflare.com", timeout=8.0)
+            conn.request("GET", "/meta", headers=BROWSER_HEADERS)
+            resp = conn.getresponse()
+            tls_ver = self._extract_tls_version(conn)
+            raw = resp.read().decode("utf-8", errors="ignore")
+            conn.close()
+            if resp.status == 200:
+                data = json.loads(raw)
+                asn_raw = data.get("asn")
+                asn_str = f"AS{asn_raw}" if asn_raw else ""
+                isp = str(data.get("asOrganization") or asn_str or "Unknown ISP")
+                loc_parts = [str(p) for p in (data.get("city"), data.get("region"), data.get("country")) if p]
+                location = ", ".join(loc_parts) if loc_parts else "Unknown Location"
+                colo_code, colo_disp = parse_colo_info(data.get("colo"))
+                with self.state_lock:
+                    self.isp = isp
+                    self.asn = asn_str
+                    self.location = location
+                    self.ip = str(data.get("clientIp") or "Unknown")
+                    self.colo_code = colo_code
+                    self.colo_display = colo_disp
+                    self.edge_server = "speed.cloudflare.com (Anycast)"
+                    self.tls_version = tls_ver
+                return
+        except Exception:
+            pass
+
+        try:
+            conn = self._https_conn("ipinfo.io", timeout=8.0)
+            conn.request("GET", "/json", headers={"User-Agent": BROWSER_HEADERS["User-Agent"]})
+            resp = conn.getresponse()
+            tls_ver = self._extract_tls_version(conn)
+            raw = resp.read().decode("utf-8", errors="ignore")
+            conn.close()
+            if resp.status == 200:
+                data = json.loads(raw)
+                org = str(data.get("org") or "Unknown ISP")
+                if org.startswith("AS") and " " in org:
+                    asn_str, isp = org.split(" ", 1)
+                else:
+                    asn_str, isp = "", org
+                loc_parts = [str(p) for p in (data.get("city"), data.get("region"), data.get("country")) if p]
+                colo_code, colo_disp = parse_colo_info("Fallback")
+                with self.state_lock:
+                    self.isp = isp
+                    self.asn = asn_str
+                    self.location = ", ".join(loc_parts) if loc_parts else "Unknown"
+                    self.ip = str(data.get("ip") or "Unknown")
+                    self.colo_code = colo_code
+                    self.colo_display = colo_disp
+                    self.tls_version = tls_ver
+                return
+        except Exception:
+            pass
+
+        with self.state_lock:
+            if self.isp == "Detecting ISP...":
+                self.isp = "Unavailable"
+                self.location = "Unknown"
+
+    def _run_cloudflare_test(self, down_bytes: int, up_bytes: int) -> tuple[float, float, float, float, float]:
+        conn = self._https_conn("speed.cloudflare.com", timeout=35.0)
+        try:
+            with self.state_lock:
+                self.phase = "ping"
+                self.status = "Measuring latency (ping)..."
+                self.progress = 0.12
+                self.edge_server = "speed.cloudflare.com (Anycast)"
+
+            conn.request("GET", "/__down?bytes=0", headers=BROWSER_HEADERS)
+            warm = conn.getresponse()
+            tls_ver = self._extract_tls_version(conn)
+            warm.read()
+            if warm.status == 403:
+                raise PermissionError("Cloudflare returned 403")
+            if warm.status >= 400:
+                raise RuntimeError(f"HTTP {warm.status}")
+
+            with self.state_lock:
+                self.tls_version = tls_ver
+
+            pings = []
+            for i in range(4):
+                t0 = time.perf_counter()
+                conn.request("GET", "/__down?bytes=0", headers=BROWSER_HEADERS)
+                r = conn.getresponse()
+                r.read()
+                pings.append((time.perf_counter() - t0) * 1000)
+                with self.state_lock:
+                    self.progress = 0.14 + (i + 1) * 0.04
+            ping_ms = sorted(pings)[len(pings) // 2]
+            with self.state_lock:
+                self.ping_val = f"{ping_ms:.1f}"
+
+            # Download Phase
+            down_mb_target = down_bytes / 1_000_000
+            with self.state_lock:
+                self.phase = "download"
+                self.status = f"Testing download throughput ({down_mb_target:.0f} MB)..."
+            t0 = time.perf_counter()
+            conn.request("GET", f"/__down?bytes={down_bytes}", headers=BROWSER_HEADERS)
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                raise RuntimeError(f"Download HTTP {resp.status}")
+
+            received = 0
+            while chunk := resp.read(65536):
+                received += len(chunk)
+                elapsed = max(time.perf_counter() - t0, 0.001)
+                live_mbps = (received * 8) / (elapsed * 1_000_000)
+                frac = min(received / down_bytes, 1.0)
+                with self.state_lock:
+                    self.down_val = f"{live_mbps:.2f}"
+                    self.progress = 0.30 + frac * 0.35
+            down_elapsed = max(time.perf_counter() - t0, 0.001)
+            down_mbps = (received * 8) / (down_elapsed * 1_000_000)
+            actual_down_mb = received / 1_000_000
+
+            # Upload Phase
+            up_mb_target = up_bytes / 1_000_000
+            with self.state_lock:
+                self.phase = "upload"
+                self.status = f"Testing upload throughput ({up_mb_target:.0f} MB)..."
+            chunk_data = b"0" * 131072
+            sent = 0
+            t0 = time.perf_counter()
+
+            conn.putrequest("POST", "/__up")
+            for k, v in BROWSER_HEADERS.items():
+                conn.putheader(k, v)
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("Content-Length", str(up_bytes))
+            conn.endheaders()
+
+            while sent < up_bytes:
+                to_send = min(len(chunk_data), up_bytes - sent)
+                conn.send(chunk_data[:to_send])
+                sent += to_send
+                elapsed = max(time.perf_counter() - t0, 0.001)
+                live_up = (sent * 8) / (elapsed * 1_000_000)
+                frac = min(sent / up_bytes, 1.0)
+                with self.state_lock:
+                    self.up_val = f"{live_up:.2f}"
+                    self.progress = 0.65 + frac * 0.33
+
+            up_resp = conn.getresponse()
+            up_resp.read()
+            if up_resp.status >= 400:
+                raise RuntimeError(f"Upload HTTP {up_resp.status}")
+            up_elapsed = max(time.perf_counter() - t0, 0.001)
+            up_mbps = (sent * 8) / (up_elapsed * 1_000_000)
+            actual_up_mb = sent / 1_000_000
+
+            return ping_ms, down_mbps, up_mbps, actual_down_mb, actual_up_mb
+        finally:
+            conn.close()
+
+    def _run_fallback_test(self, down_bytes: int, up_bytes: int) -> tuple[float, float, float, float, float]:
+        host = "nbg1-speed.hetzner.com"
+        conn = self._https_conn(host, timeout=35.0)
+        try:
+            colo_code, colo_disp = parse_colo_info("HETZNER")
+            with self.state_lock:
+                self.phase = "ping"
+                self.status = "Using fallback server (Hetzner) — Ping..."
+                self.colo_code = colo_code
+                self.colo_display = colo_disp
+                self.edge_server = "nbg1-speed.hetzner.com (Fallback)"
+
+            pings = []
+            for i in range(4):
+                t0 = time.perf_counter()
+                conn.request("HEAD", "/100MB.bin", headers={"User-Agent": BROWSER_HEADERS["User-Agent"]})
+                r = conn.getresponse()
+                tls_ver = self._extract_tls_version(conn)
+                r.read()
+                pings.append((time.perf_counter() - t0) * 1000)
+                with self.state_lock:
+                    self.tls_version = tls_ver
+                    self.progress = 0.15 + (i + 1) * 0.04
+            ping_ms = sorted(pings)[len(pings) // 2]
+            target_down = min(down_bytes, 100_000_000)
+            with self.state_lock:
+                self.ping_val = f"{ping_ms:.1f}"
+                self.phase = "download"
+                self.status = f"Using fallback server — Testing download ({target_down / 1_000_000:.0f} MB)..."
+
+            t0 = time.perf_counter()
+            conn.request(
+                "GET",
+                "/100MB.bin",
+                headers={
+                    "User-Agent": BROWSER_HEADERS["User-Agent"],
+                    "Range": f"bytes=0-{target_down - 1}",
+                },
+            )
+            resp = conn.getresponse()
+            received = 0
+            while chunk := resp.read(65536):
+                received += len(chunk)
+                elapsed = max(time.perf_counter() - t0, 0.001)
+                live_mbps = (received * 8) / (elapsed * 1_000_000)
+                frac = min(received / target_down, 1.0)
+                with self.state_lock:
+                    self.down_val = f"{live_mbps:.2f}"
+                    self.progress = 0.32 + frac * 0.50
+            down_elapsed = max(time.perf_counter() - t0, 0.001)
+            down_mbps = (received * 8) / (down_elapsed * 1_000_000)
+            actual_down_mb = received / 1_000_000
+
+            target_up = min(up_bytes, 15_000_000)
+            with self.state_lock:
+                self.phase = "upload"
+                self.status = f"Using fallback server — Testing upload ({target_up / 1_000_000:.0f} MB)..."
+            up_conn = self._https_conn("postman-echo.com", timeout=35.0)
+            chunk_data = b"0" * 131072
+            sent = 0
+            t0 = time.perf_counter()
+            up_conn.putrequest("POST", "/post")
+            up_conn.putheader("User-Agent", BROWSER_HEADERS["User-Agent"])
+            up_conn.putheader("Content-Type", "application/octet-stream")
+            up_conn.putheader("Content-Length", str(target_up))
+            up_conn.endheaders()
+            while sent < target_up:
+                to_send = min(len(chunk_data), target_up - sent)
+                up_conn.send(chunk_data[:to_send])
+                sent += to_send
+                elapsed = max(time.perf_counter() - t0, 0.001)
+                with self.state_lock:
+                    self.up_val = f"{(sent * 8) / (elapsed * 1_000_000):.2f}"
+                    self.progress = 0.82 + min(sent / target_up, 1.0) * 0.16
+            up_r = up_conn.getresponse()
+            up_r.read()
+            up_conn.close()
+            up_mbps = (sent * 8) / (max(time.perf_counter() - t0, 0.001) * 1_000_000)
+            actual_up_mb = sent / 1_000_000
+            return ping_ms, down_mbps, up_mbps, actual_down_mb, actual_up_mb
+        finally:
+            conn.close()
+
+    def run_speed_test_worker(self) -> None:
+        try:
+            with self.state_lock:
+                _, down_bytes, up_bytes = SIZE_PRESETS[self.size_preset_idx]
+                self.phase = "ping"
+                self.progress = 0.05
+                self.ping_val = "..."
+                self.down_val = "..."
+                self.up_val = "..."
+                self.status = "Refreshing network & ISP metadata..."
+
+            self._fetch_network_meta()
+
+            try:
+                ping_ms, down_mbps, up_mbps, down_mb, up_mb = self._run_cloudflare_test(down_bytes, up_bytes)
+            except PermissionError:
+                ping_ms, down_mbps, up_mbps, down_mb, up_mb = self._run_fallback_test(down_bytes, up_bytes)
+
+            with self.state_lock:
+                isp, location, ip, iface, vpn, edge = (
+                    self.isp,
+                    self.location,
+                    self.ip,
+                    self.iface_summary,
+                    self.vpn_name,
+                    self.colo_display,
+                )
+
+            self.store.save(ping_ms, down_mbps, up_mbps, isp, location, ip, iface, vpn, down_mb, up_mb, edge)
+
+            with self.state_lock:
+                self.down_val = f"{down_mbps:.2f}"
+                self.up_val = f"{up_mbps:.2f}"
+                self.last_down_mb = down_mb
+                self.last_up_mb = up_mb
+                self.progress = 1.0
+                self.phase = "done"
+                self.status = f"Complete ({down_mb:.0f} MB ↓ / {up_mb:.0f} MB ↑) — Saved to ~/.blip/history.db"
+                self.reload_history()
+                self.selected_idx = 0
+                self.scroll_offset = 0
+        except Exception as exc:
+            with self.state_lock:
+                self.phase = "error"
+                self.status = f"Test failed: {exc}"
+                self.progress = 0.0
+        finally:
+            with self.state_lock:
+                self.is_testing = False
+
+    def put(self, y: int, x: int, text: str, attr: int = 0, max_w: int | None = None) -> None:
+        max_y, max_x = self.stdscr.getmaxyx()
+        if 0 <= y < max_y and 0 <= x < max_x:
+            limit = max_x - x - 1
+            if max_w is not None:
+                limit = min(limit, max_w)
+            if limit > 0:
+                try:
+                    self.stdscr.addstr(y, x, str(text)[:limit], attr)
+                except curses.error:
+                    pass
+
+    def draw_box(
+        self, y: int, x: int, h: int, w: int, title: str = "", border_attr: int = 0, fill_bg: bool = False
+    ) -> None:
+        if h < 2 or w < 4:
+            return
+        self.put(y, x, "╭" + "─" * (w - 2) + "╮", border_attr)
+        for row in range(1, h - 1):
+            if fill_bg:
+                self.put(y + row, x + 1, " " * (w - 2), 0)
+            self.put(y + row, x, "│", border_attr)
+            self.put(y + row, x + w - 1, "│", border_attr)
+        self.put(y + h - 1, x, "╰" + "─" * (w - 2) + "╯", border_attr)
+        if title and w > len(title) + 5:
+            self.put(y, x + 2, f" {title} ", border_attr | curses.A_BOLD)
+
+    def _render_thick_bar(self, width: int, progress: float) -> str:
+        clamped = max(0.0, min(1.0, progress))
+        total_eighths = int(round(width * 8 * clamped))
+        full_cells = total_eighths // 8
+        rem_eighths = total_eighths % 8
+
+        if full_cells >= width:
+            return "█" * width
+        partial = H_EIGHTHS[rem_eighths] if rem_eighths > 0 else ""
+        empty_cells = width - full_cells - (1 if partial else 0)
+        return ("█" * full_cells) + partial + ("░" * max(0, empty_cells))
+
+    def _split_legacy_iface_vpn(self, raw_iface: str, raw_vpn: str) -> tuple[str, str]:
+        """Handles both dedicated `vpn` columns and older rows formatted as `'Wi-Fi (en0) + VPN(utun0)'`."""
+        iface_s = str(raw_iface or "Unknown")
+        vpn_s = str(raw_vpn or "").strip()
+        if not vpn_s and " + VPN(" in iface_s and iface_s.endswith(")"):
+            base, tail = iface_s.split(" + VPN(", 1)
+            return base.strip(), tail[:-1].strip()
+        return iface_s, vpn_s
+
+    def _draw_header_trends(
+        self, y: int, x: int, w: int, rows: list[tuple], selected_idx: int
+    ) -> None:
+        """Compact 5-line Speed Trends sparkline widget tucked into the top-right header."""
+        self.draw_box(y, x, 5, w, "SPEED TRENDS", curses.color_pair(self.C_ACCENT))
+        inner_w = w - 4
+        if inner_w < 16:
+            return
+
+        if not rows:
+            self.put(y + 2, x + 2, "No history yet", curses.color_pair(self.C_MUTED), inner_w)
+            return
+
+        spark_w = max(6, inner_w - 11)
+        sample_count = min(len(rows), spark_w)
+        recent = list(reversed(rows[:sample_count]))
+        sel_bar_idx = (sample_count - 1 - selected_idx) if selected_idx < sample_count else -1
+        pad_left = spark_w - sample_count
+
+        def draw_spark_row(row_y: int, arrow: str, vals: list[float], color_id: int) -> None:
+            peak = max(vals) if vals else 1.0
+            scale = peak if peak > 0 else 1.0
+            self.put(row_y, x + 2, f"{arrow} ", curses.color_pair(color_id) | curses.A_BOLD, 2)
+            for idx, v in enumerate(vals):
+                level = min(7, max(0, int(round((v / scale) * 7))))
+                ch = SPARK_BARS[level]
+                is_sel = idx == sel_bar_idx
+                attr = curses.color_pair(color_id) | (curses.A_BOLD | curses.A_REVERSE if is_sel else 0)
+                self.put(row_y, x + 4 + pad_left + idx, ch, attr, 1)
+            max_lbl = f"max {peak:>3.0f}"
+            self.put(row_y, x + w - 2 - len(max_lbl), max_lbl, curses.color_pair(self.C_MUTED), len(max_lbl))
+
+        draw_spark_row(y + 1, "↓", [r[3] for r in recent], self.C_DOWN)
+        draw_spark_row(y + 2, "↑", [r[4] for r in recent], self.C_UP)
+
+        sel = rows[selected_idx]
+        readout = f"#{sel[0]} ↓{sel[3]:.0f} ↑{sel[4]:.0f}"
+        self.put(y + 3, x + w - 2 - len(readout), readout, curses.color_pair(self.C_ACCENT), len(readout))
+        if sel_bar_idx >= 0:
+            self.put(
+                y + 3,
+                x + 4 + pad_left + sel_bar_idx,
+                "▲",
+                curses.color_pair(self.C_ACCENT) | curses.A_BOLD,
+                1,
+            )
+
+    def _draw_detail_modal(self, max_y: int, max_x: int, rows: list[tuple], privacy: bool) -> None:
+        """Draws a centered modal dialog with full run details, Edge Node, Public IP, and navigation controls."""
+        if not rows:
+            return
+        row = rows[self.selected_idx]
+        r_id, tested_at, ping, down, up, r_isp, r_loc, r_ip, r_iface, r_vpn, r_down_mb, r_up_mb, r_edge = row
+
+        modal_w = min(68, max_x - 6)
+        modal_h = min(19, max_y - 4)
+        if modal_w < 44 or modal_h < 16:
+            return
+
+        mx = (max_x - modal_w) // 2
+        my = (max_y - modal_h) // 2
+        inner_w = modal_w - 4
+
+        title = f"RUN #{r_id} DETAILS ({self.selected_idx + 1}/{len(rows)})"
+        self.draw_box(
+            my, mx, modal_h, modal_w, title, curses.color_pair(self.C_ACCENT) | curses.A_BOLD, fill_bg=True
+        )
+
+        clean_iface, clean_vpn = self._split_legacy_iface_vpn(r_iface, r_vpn)
+        disp_isp = "ISP Hidden" if privacy else str(r_isp or "Unknown")
+        disp_loc = "Location Hidden" if privacy else str(r_loc or "Unknown")
+        disp_ip = "•••.•••.•••.•••" if privacy else (str(r_ip) if r_ip else "Unavailable")
+        disp_iface = (clean_iface.split(" (", 1)[0] + " (•••)") if (privacy and " (" in clean_iface) else clean_iface
+        disp_vpn = ("•••" if privacy else clean_vpn) if clean_vpn else ""
+        disp_edge = format_edge_node(r_edge, privacy=privacy)
+
+        fields = [
+            ("Tested At", str(tested_at), self.C_WHITE),
+            ("Latency (Ping)", f"{ping:.1f} ms", self.C_WARN),
+            ("Download", f"{down:.2f} Mbps  ({r_down_mb:.0f} MB payload)", self.C_DOWN),
+            ("Upload", f"{up:.2f} Mbps  ({r_up_mb:.0f} MB payload)", self.C_UP),
+            ("Interface", disp_iface, self.C_ACCENT),
+            ("VPN", disp_vpn, self.C_ACCENT),
+            ("Edge Node", disp_edge, self.C_ACCENT),
+            ("ISP", disp_isp, self.C_WHITE),
+            ("Location", disp_loc, self.C_WHITE),
+            ("Public IP", disp_ip, self.C_WARN if privacy else self.C_WHITE),
+        ]
+
+        label_col_w = 17
+        for idx, (lbl, val, val_col) in enumerate(fields):
+            fy = my + 2 + idx
+            if fy >= my + modal_h - 3:
+                break
+            self.put(fy, mx + 2, f"{lbl:<{label_col_w}}:", curses.color_pair(self.C_MUTED), label_col_w + 1)
+            if val:
+                self.put(
+                    fy,
+                    mx + 2 + label_col_w + 2,
+                    val,
+                    curses.color_pair(val_col) | curses.A_BOLD,
+                    inner_w - label_col_w - 2,
+                )
+
+        sep_y = my + modal_h - 3
+        self.put(sep_y, mx + 2, "─" * inner_w, curses.color_pair(self.C_MUTED), inner_w)
+
+        ctrl_y = my + modal_h - 2
+        controls = [
+            ("[←/↑]", "Prev", self.C_ACCENT),
+            ("[→/↓]", "Next", self.C_ACCENT),
+            ("[P]", "Privacy", self.C_WARN if privacy else self.C_ACCENT),
+            ("[Esc/Enter]", "Close", self.C_WHITE),
+        ]
+        cx = mx + 2
+        for k_txt, d_txt, k_col in controls:
+            if cx + len(k_txt) + len(d_txt) + 2 > mx + modal_w - 2:
+                break
+            self.put(ctrl_y, cx, k_txt, curses.color_pair(k_col) | curses.A_BOLD)
+            cx += len(k_txt) + 1
+            self.put(ctrl_y, cx, d_txt, curses.color_pair(self.C_MUTED))
+            cx += len(d_txt) + 2
+
+    def _handle_resize(self) -> None:
+        """Drains burst KEY_RESIZE events from tmux pane zoom and forces a clean repaint."""
+        self.stdscr.nodelay(True)
+        try:
+            while True:
+                nxt = self.stdscr.getch()
+                if nxt == -1:
+                    break
+                if nxt != curses.KEY_RESIZE:
+                    curses.ungetch(nxt)
+                    break
+        finally:
+            self.stdscr.nodelay(False)
+            self.stdscr.timeout(80)
+
+        if hasattr(curses, "update_lines_cols"):
+            curses.update_lines_cols()
+        self.stdscr.clear()
+
+    def draw(self) -> None:
+        self.stdscr.erase()
+        max_y, max_x = self.stdscr.getmaxyx()
+
+        min_w, min_h = 82, 27
+        if max_y < min_h or max_x < min_w:
+            if max_y < 4:
+                compact = f"Terminal too small: {max_x}x{max_y} (min {min_w}x{min_h})"
+                self.put(
+                    0,
+                    max(0, (max_x - len(compact)) // 2),
+                    compact,
+                    curses.color_pair(self.C_WARN) | curses.A_BOLD,
+                )
+            else:
+                title = "Terminal window too small"
+                cur_line = f"Current : {max_x}x{max_y}"
+                req_line = f"Minimum : {min_w}x{min_h}"
+                cy = (max_y - 3) // 2
+                self.put(
+                    cy,
+                    max(1, (max_x - len(title)) // 2),
+                    title,
+                    curses.color_pair(self.C_WARN) | curses.A_BOLD,
+                )
+                self.put(
+                    cy + 1,
+                    max(1, (max_x - len(cur_line)) // 2),
+                    cur_line,
+                    curses.color_pair(self.C_WHITE) | curses.A_BOLD,
+                )
+                self.put(
+                    cy + 2,
+                    max(1, (max_x - len(req_line)) // 2),
+                    req_line,
+                    curses.color_pair(self.C_MUTED),
+                )
+            self.stdscr.refresh()
+            return
+
+        with self.state_lock:
+            status = self.status
+            progress = self.progress
+            is_testing = self.is_testing
+            privacy = self.privacy_mode
+            modal_open = self.detail_modal_open
+            size_label, down_bytes, up_bytes = SIZE_PRESETS[self.size_preset_idx]
+            phase = self.phase
+            ping_v, down_v, up_v = self.ping_val, self.down_val, self.up_val
+            isp, asn, location, ip = self.isp, self.asn, self.location, self.ip
+            colo_code, colo_display = self.colo_code, self.colo_display
+            edge_server, tls_ver = self.edge_server, self.tls_version
+            iface_summary, iface_type, vpn_name, lan_ip = (
+                self.iface_summary,
+                self.iface_type,
+                self.vpn_name,
+                self.lan_ip,
+            )
+            rows = list(self.rows)
+
+        if is_testing:
+            self.anim_tick = (self.anim_tick + 1) % 4
+
+        margin = 2
+        inner_w = max_x - margin * 2
+        active_col_id = self._active_color(phase)
+        active_attr = curses.color_pair(active_col_id) | curses.A_BOLD
+
+        # Apply Privacy Mode redactions
+        if privacy:
+            disp_isp = "ISP Hidden (AS•••••)" if asn else "ISP Hidden"
+            disp_loc = "Location Hidden"
+            disp_ip = "•••.•••.•••.•••"
+            disp_lan = "•••.•••.•••.•••"
+            disp_iface = f"{iface_type} (•••)"
+            disp_vpn = "•••" if vpn_name else ""
+            disp_node = "••• (Location Hidden)"
+        else:
+            disp_isp = f"{isp} ({asn})" if (asn and asn not in str(isp)) else str(isp)
+            disp_loc = str(location)
+            disp_ip = str(ip)
+            disp_lan = str(lan_ip)
+            disp_iface = str(iface_summary)
+            disp_vpn = str(vpn_name) if vpn_name else ""
+            disp_node = str(colo_display)
+
+        # ── 1. Compact 5-Line ANSI Shadow Logo + Signature + Header Trends ──
+        dot = LOGO_DOTS[self.anim_tick] if is_testing else "●"
+        logo_lines = (
+            f"██╗     ██╗ {dot}        ",
+            "██║     ██║██╗██████╗ ",
+            "██████╗ ██║██║██╔══██╗",
+            "██████╔╝██║██║██████╔╝",
+            "╚═════╝ ╚═╝╚═╝██╔═══╝ ",
+        )
+        for i, line in enumerate(logo_lines):
+            self.put(1 + i, margin, line, active_attr)
+
+        # Signature directly beneath the logo on row 6
+        self.put(6, margin, "made with ", curses.color_pair(self.C_MUTED))
+        self.put(6, margin + 10, "♥", curses.color_pair(self.C_WARN) | curses.A_BOLD)
+        self.put(6, margin + 11, " by ", curses.color_pair(self.C_MUTED))
+        self.put(6, margin + 15, "piccogeek.com", curses.color_pair(self.C_ACCENT))
+
+        info_x = margin + 24
+        if is_testing:
+            bars = PULSE_BARS[self.anim_tick]
+            for i, bar_row in enumerate(bars):
+                self.put(2 + i, info_x, bar_row, active_attr)
+            meta_x = info_x + 5
+        else:
+            meta_x = info_x
+
+        show_header_trends = max_x >= 98
+        trends_w = min(34, max(26, inner_w // 3)) if show_header_trends else 0
+        trends_x = max_x - margin - trends_w
+        meta_max_w = (trends_x - meta_x - 2) if show_header_trends else (max_x - margin - meta_x)
+
+        if privacy:
+            self.put(1, meta_x, "🔒 PRIVACY MODE ACTIVE", curses.color_pair(self.C_WARN) | curses.A_BOLD, meta_max_w)
+        self.put(2, meta_x, "terminal bandwidth & latency monitor", curses.color_pair(self.C_MUTED), meta_max_w)
+        self.put(3, meta_x, f"Interface: {disp_iface}", curses.color_pair(self.C_ACCENT), meta_max_w)
+        self.put(4, meta_x, f"VPN      : {disp_vpn}", curses.color_pair(self.C_ACCENT), meta_max_w)
+        payload_txt = f"Payload  : {down_bytes // 1_000_000} MB ↓ / {up_bytes // 1_000_000} MB ↑"
+        self.put(5, meta_x, payload_txt, curses.color_pair(self.C_MUTED), meta_max_w)
+
+        if show_header_trends:
+            self._draw_header_trends(1, trends_x, trends_w, rows, self.selected_idx)
+
+        # ── 2. Option A: Two-Column Split (CONNECTION PROFILE | EDGE & ROUTE) ─
+        split_gap = 1
+        left_w = (inner_w - split_gap) // 2
+        right_w = inner_w - left_w - split_gap
+        left_x = margin
+        right_x = margin + left_w + split_gap
+
+        # Left Box: CONNECTION PROFILE (Platinum White)
+        self.draw_box(7, left_x, 6, left_w, "CONNECTION PROFILE", curses.color_pair(self.C_WHITE))
+        l_inner = left_w - 4
+        if l_inner > 12:
+            self.put(8, left_x + 2, "ISP      : ", curses.color_pair(self.C_MUTED), l_inner)
+            self.put(8, left_x + 13, disp_isp, curses.color_pair(self.C_WHITE) | curses.A_BOLD, l_inner - 11)
+
+            self.put(9, left_x + 2, "Location : ", curses.color_pair(self.C_MUTED), l_inner)
+            self.put(9, left_x + 13, disp_loc, curses.color_pair(self.C_WHITE), l_inner - 11)
+
+            iface_lan = f"{disp_iface}  •  LAN: {disp_lan}"
+            self.put(10, left_x + 2, "Interface: ", curses.color_pair(self.C_MUTED), l_inner)
+            self.put(10, left_x + 13, iface_lan, curses.color_pair(self.C_WHITE), l_inner - 11)
+
+            self.put(11, left_x + 2, "VPN      : ", curses.color_pair(self.C_MUTED), l_inner)
+            if disp_vpn:
+                self.put(11, left_x + 13, disp_vpn, curses.color_pair(self.C_WHITE) | curses.A_BOLD, l_inner - 11)
+
+        # Right Box: EDGE & ROUTE (Electric Sky Blue)
+        self.draw_box(7, right_x, 6, right_w, "EDGE & ROUTE", curses.color_pair(self.C_ACCENT))
+        r_inner = right_w - 4
+        if r_inner > 12:
+            self.put(8, right_x + 2, "Node     : ", curses.color_pair(self.C_MUTED), r_inner)
+            self.put(
+                8,
+                right_x + 13,
+                disp_node,
+                curses.color_pair(self.C_WARN if privacy else self.C_ACCENT) | curses.A_BOLD,
+                r_inner - 11,
+            )
+
+            self.put(9, right_x + 2, "Server   : ", curses.color_pair(self.C_MUTED), r_inner)
+            self.put(9, right_x + 13, edge_server, curses.color_pair(self.C_WHITE), r_inner - 11)
+
+            proto_line = f"HTTP/1.1  •  {tls_ver}"
+            self.put(10, right_x + 2, "Protocol : ", curses.color_pair(self.C_MUTED), r_inner)
+            self.put(10, right_x + 13, proto_line, curses.color_pair(self.C_WHITE), r_inner - 11)
+
+            self.put(11, right_x + 2, "Public IP: ", curses.color_pair(self.C_MUTED), r_inner)
+            self.put(
+                11,
+                right_x + 13,
+                disp_ip,
+                curses.color_pair(self.C_WARN if privacy else self.C_WHITE),
+                r_inner - 11,
+            )
+
+        # ── 3. Metric Cards ─────────────────────────────────────────────────
+        gap = 1
+        card_w = (inner_w - gap * 2) // 3
+        cards = [
+            ("ping", "LATENCY", ping_v, "ms", self.C_WARN),
+            ("download", f"DOWNLOAD ({down_bytes // 1_000_000} MB)", down_v, "Mbps", self.C_DOWN),
+            ("upload", f"UPLOAD ({up_bytes // 1_000_000} MB)", up_v, "Mbps", self.C_UP),
+        ]
+        for idx, (card_phase, label, val, unit, color_id) in enumerate(cards):
+            cx = margin + idx * (card_w + gap)
+            cw = card_w if idx < 2 else (inner_w - cx + margin)
+            is_card_active = is_testing and phase == card_phase
+            box_title = f"▸ {label}" if is_card_active else label
+            border_style = curses.color_pair(color_id) | (curses.A_BOLD if is_card_active else 0)
+            self.draw_box(13, cx, 4, cw, box_title, border_style)
+
+            val_str = f"{val} {unit}"
+            vx = cx + max(2, (cw - len(val_str)) // 2)
+            self.put(14, vx, val, curses.color_pair(color_id) | curses.A_BOLD)
+            self.put(14, vx + len(val) + 1, unit, curses.color_pair(self.C_MUTED))
+
+        # ── 4. Thick Double-Height Block Progress Bar & Live Status ─────────
+        bar_w = max(10, inner_w - 7)
+        bar_str = self._render_thick_bar(bar_w, progress)
+        pct_str = f"{int(progress * 100):>3}%"
+
+        if is_testing or progress >= 1.0:
+            bar_color = active_col_id
+        else:
+            bar_color = self.C_MUTED
+
+        thick_rows = 2 if max_y >= 30 else 1
+        for r in range(thick_rows):
+            self.put(17 + r, margin, bar_str, curses.color_pair(bar_color))
+
+        pct_y = 17 + (1 if thick_rows == 2 else 0)
+        self.put(pct_y, margin + bar_w + 2, pct_str, curses.color_pair(bar_color) | curses.A_BOLD)
+
+        status_y = 17 + thick_rows
+        dot_char = "◉" if is_testing else "●"
+        self.put(
+            status_y,
+            margin,
+            f"{dot_char} {status}",
+            curses.color_pair(bar_color) | (curses.A_BOLD if is_testing else 0),
+            inner_w,
+        )
+
+        # ── 5. Full-Width Color-Coded History Browser Box ───────────────────
+        hist_y = status_y + 1
+        hist_h = max_y - hist_y - 2
+        self.draw_box(hist_y, margin, hist_h, inner_w, "TEST HISTORY", curses.color_pair(self.C_ACCENT))
+        t_inner = inner_w - 4
+
+        if rows:
+            avg_d = sum(r[3] for r in rows) / len(rows)
+            avg_u = sum(r[4] for r in rows) / len(rows)
+            best_d = max(r[3] for r in rows)
+            stats = (
+                f"Runs: {len(rows)}  │  Avg ↓ {avg_d:.1f} Mbps  │  "
+                f"Avg ↑ {avg_u:.1f} Mbps  │  Peak ↓ {best_d:.1f} Mbps  │  [Enter] Full Details"
+            )
+        else:
+            stats = "No saved runs yet. Press [r] to run your first benchmark."
+        self.put(hist_y + 1, margin + 2, stats, curses.color_pair(self.C_MUTED), t_inner)
+
+        # Column widths & colored headers matching metric scheme
+        col_y = hist_y + 2
+        w_id = 4
+        w_dt = 17
+        w_ping = 10
+        w_down = 12
+        w_up = 12
+        w_sz = 9
+        w_if = 15
+        w_vpn = 12
+        fixed_used = w_id + w_dt + w_ping + w_down + w_up + w_sz + w_if + w_vpn
+        w_isp = max(12, t_inner - fixed_used)
+
+        hdr_segments = [
+            (f"{'#':<{w_id}}", self.C_MUTED),
+            (f"{'Date & Time':<{w_dt}}", self.C_MUTED),
+            (f"{'Ping':<{w_ping}}", self.C_WARN),
+            (f"{'Down':<{w_down}}", self.C_DOWN),
+            (f"{'Up':<{w_up}}", self.C_UP),
+            (f"{'Size ↓/↑':<{w_sz}}", self.C_MUTED),
+            (f"{'Interface':<{w_if}}", self.C_ACCENT),
+            (f"{'VPN':<{w_vpn}}", self.C_ACCENT),
+            (f"{'ISP & Location':<{w_isp}}", self.C_WHITE),
+        ]
+        hx = margin + 2
+        for seg_txt, seg_col in hdr_segments:
+            self.put(
+                col_y,
+                hx,
+                seg_txt,
+                curses.color_pair(seg_col) | curses.A_BOLD | curses.A_UNDERLINE,
+                t_inner - (hx - margin - 2),
+            )
+            hx += len(seg_txt)
+
+        list_y = hist_y + 3
+        visible_rows = max(1, hist_h - 5)
+        if self.selected_idx < self.scroll_offset:
+            self.scroll_offset = self.selected_idx
+        elif self.selected_idx >= self.scroll_offset + visible_rows:
+            self.scroll_offset = self.selected_idx - visible_rows + 1
+
+        for idx in range(self.scroll_offset, min(len(rows), self.scroll_offset + visible_rows)):
+            r_id, tested_at, ping, down, up, r_isp, r_loc, _, r_iface, r_vpn, r_d_mb, r_u_mb, _ = rows[idx]
+            clean_iface, clean_vpn = self._split_legacy_iface_vpn(r_iface, r_vpn)
+            if privacy:
+                row_isp_loc = "ISP Hidden (Location Hidden)"
+                row_iface = clean_iface.split(" (", 1)[0] if " (" in clean_iface else clean_iface
+                row_vpn = "•••" if clean_vpn else ""
+            else:
+                row_isp_loc = f"{r_isp} ({r_loc})"
+                row_iface = clean_iface
+                row_vpn = clean_vpn
+
+            sz_str = f"{r_d_mb:.0f}/{r_u_mb:.0f}M"
+            y = list_y + (idx - self.scroll_offset)
+            is_sel = idx == self.selected_idx
+
+            row_segments = [
+                (f"{r_id:<{w_id}}", self.C_MUTED, False),
+                (f"{tested_at:<{w_dt}}", self.C_WHITE, False),
+                (f"{ping:>5.1f} ms  ", self.C_WARN, True),
+                (f"{down:>6.2f} Mbps ", self.C_DOWN, True),
+                (f"{up:>6.2f} Mbps ", self.C_UP, True),
+                (f"{sz_str:<{w_sz}}", self.C_MUTED, False),
+                (f"{row_iface:<{w_if}.{w_if - 1}}", self.C_ACCENT, False),
+                (f"{row_vpn:<{w_vpn}.{w_vpn - 1}}", self.C_ACCENT, False),
+                (f"{row_isp_loc:<{w_isp}}", self.C_WHITE, False),
+            ]
+
+            if is_sel:
+                self.put(y, margin + 2, " " * t_inner, curses.color_pair(self.C_SELECT) | curses.A_BOLD, t_inner)
+
+            rx = margin + 2
+            for seg_txt, seg_col, is_bold in row_segments:
+                rem_w = t_inner - (rx - margin - 2)
+                if rem_w <= 0:
+                    break
+                if is_sel:
+                    attr = curses.color_pair(self.C_SELECT) | curses.A_BOLD
+                else:
+                    attr = curses.color_pair(seg_col) | (curses.A_BOLD if is_bold else 0)
+                self.put(y, rx, seg_txt, attr, rem_w)
+                rx += len(seg_txt)
+
+        if rows and hist_h >= 6:
+            sel = rows[self.selected_idx]
+            sel_iface, sel_vpn = self._split_legacy_iface_vpn(sel[8], sel[9])
+            edge_short = "•••" if privacy else format_edge_node(sel[12], privacy=False)
+            if privacy:
+                vpn_part = "  •  VPN: •••" if sel_vpn else ""
+                detail = (
+                    f"Selected #{sel[0]}: ISP Hidden  •  Edge: {edge_short}  •  "
+                    f"Interface: {sel_iface.split(' (', 1)[0]}{vpn_part}"
+                )
+            else:
+                vpn_part = f"  •  VPN: {sel_vpn}" if sel_vpn else ""
+                detail = (
+                    f"Selected #{sel[0]}: {sel[5]}  •  Edge: {edge_short}  •  "
+                    f"Interface: {sel_iface}{vpn_part}"
+                )
+            self.put(hist_y + hist_h - 2, margin + 2, detail, curses.color_pair(self.C_ACCENT), t_inner)
+
+        # ── 6. Bottom Keybinding Bar ────────────────────────────────────────
+        privacy_label = "Privacy: ON" if privacy else "Privacy"
+        keys = [
+            ("[R]", "Run", self.C_ACCENT),
+            ("[S]", f"Size: {size_label}", self.C_DOWN),
+            ("[Enter]", "Details", self.C_ACCENT),
+            ("[↑/↓]", "Browse", self.C_ACCENT),
+            ("[P]", privacy_label, self.C_WARN if privacy else self.C_ACCENT),
+            ("[D]", "Delete", self.C_ACCENT),
+            ("[Q]", "Quit", self.C_ACCENT),
+        ]
+        kx = margin
+        for key_cap, desc, k_col in keys:
+            self.put(max_y - 1, kx, key_cap, curses.color_pair(k_col) | curses.A_BOLD)
+            kx += len(key_cap) + 1
+            desc_attr = (
+                (curses.color_pair(self.C_WARN) | curses.A_BOLD)
+                if (key_cap == "[P]" and privacy)
+                else curses.color_pair(self.C_MUTED)
+            )
+            self.put(max_y - 1, kx, desc, desc_attr)
+            kx += len(desc) + 2
+
+        # ── 7. Overlay Detail Modal (if active) ─────────────────────────────
+        if modal_open and rows:
+            self._draw_detail_modal(max_y, max_x, rows, privacy)
+
+        self.stdscr.refresh()
+
+    def loop(self) -> None:
+        while True:
+            self.draw()
+            key = self.stdscr.getch()
+            if key == -1:
+                continue
+
+            if key == curses.KEY_RESIZE:
+                self._handle_resize()
+                continue
+
+            # Modal-specific controls when details popup is open
+            if self.detail_modal_open:
+                if key in (27, 10, 13, curses.KEY_ENTER, ord("q"), ord("Q"), ord("c"), ord("C")):
+                    self.detail_modal_open = False
+                elif key in (curses.KEY_LEFT, curses.KEY_UP) and self.rows:
+                    self.selected_idx = (self.selected_idx - 1) % len(self.rows)
+                elif key in (curses.KEY_RIGHT, curses.KEY_DOWN) and self.rows:
+                    self.selected_idx = (self.selected_idx + 1) % len(self.rows)
+                elif key in (ord("p"), ord("P")):
+                    with self.state_lock:
+                        self.privacy_mode = not self.privacy_mode
+                continue
+
+            if key in (ord("q"), ord("Q")):
+                break
+            elif key in (ord("p"), ord("P")):
+                with self.state_lock:
+                    self.privacy_mode = not self.privacy_mode
+                    state_txt = "enabled (PII masked)" if self.privacy_mode else "disabled"
+                    if not self.is_testing:
+                        self.status = f"Privacy Mode {state_txt}"
+            elif key in (ord("s"), ord("S")):
+                with self.state_lock:
+                    if not self.is_testing:
+                        self.size_preset_idx = (self.size_preset_idx + 1) % len(SIZE_PRESETS)
+                        lbl, d_b, u_b = SIZE_PRESETS[self.size_preset_idx]
+                        self.status = f"Test payload set to {lbl} ({d_b // 1_000_000} MB ↓ / {u_b // 1_000_000} MB ↑)"
+            elif key in (10, 13, curses.KEY_ENTER) and self.rows:
+                self.detail_modal_open = True
+            elif key in (ord("r"), ord("R")):
+                with self.state_lock:
+                    if not self.is_testing:
+                        self.is_testing = True
+                        threading.Thread(target=self.run_speed_test_worker, daemon=True).start()
+            elif key == curses.KEY_UP and self.rows:
+                self.selected_idx = max(0, self.selected_idx - 1)
+            elif key == curses.KEY_DOWN and self.rows:
+                self.selected_idx = min(len(self.rows) - 1, self.selected_idx + 1)
+            elif key in (ord("d"), ord("D")) and self.rows:
+                with self.state_lock:
+                    row_id = self.rows[self.selected_idx][0]
+                    self.store.delete(row_id)
+                    self.reload_history()
+                    self.status = f"Deleted run #{row_id} from history."
+
+
+def main() -> None:
+    os.environ.setdefault("ESCDELAY", "25")
+    curses.wrapper(lambda stdscr: BlipTUI(stdscr).loop())
+
+
+if __name__ == "__main__":
+    main()
+
