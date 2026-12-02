@@ -1761,14 +1761,14 @@ def run_cli_test(
         ("Edge", f"{final_meta['edge']} • {final_meta['server']}", "accent"),
     ]
     for lbl, val, col in summary_lines:
-        raw_content = f" {lbl:<9}: {val}"
-        if len(raw_content) > box_w - 2:
-            raw_content = raw_content[: box_w - 5] + "..."
-        pad = " " * max(0, (box_w - 2) - len(raw_content))
+        prefix = f" {lbl:<9}: "
+        max_val_w = (box_w - 2) - len(prefix)
+        disp_val = val if len(val) <= max_val_w else val[: max(0, max_val_w - 3)] + "..."
+        pad = " " * max(0, max_val_w - len(disp_val))
         styled_line = (
             out.style("│", "accent")
-            + out.style(f" {lbl:<9}: ", "muted")
-            + out.style(raw_content[len(lbl) + 4 :] if len(raw_content) > len(lbl) + 4 else val, col, "bold")
+            + out.style(prefix, "muted")
+            + out.style(disp_val, col, "bold")
             + pad
             + out.style("│", "accent")
         )
