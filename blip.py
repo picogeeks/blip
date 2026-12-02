@@ -1,3 +1,4 @@
+import argparse
 import ast
 import curses
 import http.client
@@ -9,11 +10,13 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
+VERSION = "0.1.0"
 DB_PATH = Path.home() / ".blip" / "history.db"
 
 LOGO_DOTS = ("·", "▪", "■", "▪")
@@ -181,6 +184,20 @@ def format_edge_node(colo_raw: object, privacy: bool = False) -> str:
     return display
 
 
+def render_thick_bar(width: int, progress: float) -> str:
+    """Renders a sub-character precision horizontal progress bar using eighth-blocks."""
+    clamped = max(0.0, min(1.0, progress))
+    total_eighths = int(round(width * 8 * clamped))
+    full_cells = total_eighths // 8
+    rem_eighths = total_eighths % 8
+
+    if full_cells >= width:
+        return "█" * width
+    partial = H_EIGHTHS[rem_eighths] if rem_eighths > 0 else ""
+    empty_cells = width - full_cells - (1 if partial else 0)
+    return ("█" * full_cells) + partial + ("░" * max(0, empty_cells))
+
+
 class HistoryStore:
     """Thread-safe local SQLite storage with automatic schema migration."""
 
@@ -289,36 +306,16 @@ class HistoryStore:
             self.conn.commit()
 
 
-class BlipTUI:
-    C_ACCENT = 1    # Electric Sky Blue (Interface, Edge & UI Accents)
-    C_DOWN = 2      # Emerald Green (Download)
-    C_UP = 3        # Soft Violet (Upload)
-    C_WARN = 4      # Warm Amber (Latency / Ping & Alerts)
-    C_MUTED = 5     # Slate Gray
-    C_SELECT = 6    # Selected Row Highlight
-    C_WHITE = 7     # Crisp Platinum White (Logo, Connection Profile, ISP Column)
+class SpeedTestRunner:
+    """Headless network metadata & speed test engine shared by TUI and CLI modes."""
 
-    def __init__(self, stdscr: curses.window) -> None:
-        self.stdscr = stdscr
-        self.store = HistoryStore()
-        self.rows: list[tuple] = []
-        self.selected_idx = 0
-        self.scroll_offset = 0
-
-        self.is_testing = False
-        self.privacy_mode = False
-        self.detail_modal_open = False
-        self.size_preset_idx = 0  # Default: 25 MB
-
+    def __init__(self) -> None:
         self.phase = "idle"  # idle | ping | download | upload | done | error
-        self.anim_tick = 0
         self.progress = 0.0
         self.status = "Ready — Press [r] to run speed test"
         self.ping_val = "--"
         self.down_val = "--"
         self.up_val = "--"
-        self.last_down_mb = SIZE_PRESETS[0][1] / 1_000_000
-        self.last_up_mb = SIZE_PRESETS[0][2] / 1_000_000
 
         # Connection & Edge Metadata
         self.isp = "Detecting ISP..."
@@ -335,50 +332,6 @@ class BlipTUI:
         self.lan_ip = "..."
 
         self.state_lock = threading.Lock()
-        self._setup_colors()
-        self.stdscr.timeout(80)
-        self.reload_history()
-
-        threading.Thread(target=self._fetch_network_meta, daemon=True).start()
-
-    def _setup_colors(self) -> None:
-        curses.curs_set(0)
-        curses.use_default_colors()
-        if curses.COLORS >= 256:
-            curses.init_pair(self.C_ACCENT, 39, -1)
-            curses.init_pair(self.C_DOWN, 42, -1)
-            curses.init_pair(self.C_UP, 141, -1)
-            curses.init_pair(self.C_WARN, 214, -1)
-            curses.init_pair(self.C_MUTED, 244, -1)
-            curses.init_pair(self.C_SELECT, 255, 237)
-            curses.init_pair(self.C_WHITE, 255, -1)
-        else:
-            curses.init_pair(self.C_ACCENT, curses.COLOR_CYAN, -1)
-            curses.init_pair(self.C_DOWN, curses.COLOR_GREEN, -1)
-            curses.init_pair(self.C_UP, curses.COLOR_MAGENTA, -1)
-            curses.init_pair(self.C_WARN, curses.COLOR_YELLOW, -1)
-            curses.init_pair(self.C_MUTED, curses.COLOR_WHITE, -1)
-            curses.init_pair(self.C_SELECT, curses.COLOR_BLACK, curses.COLOR_CYAN)
-            curses.init_pair(self.C_WHITE, curses.COLOR_WHITE, -1)
-
-    def _active_color(self, phase: str) -> int:
-        if phase == "ping":
-            return self.C_WARN
-        if phase in ("download", "done"):
-            return self.C_DOWN
-        if phase == "upload":
-            return self.C_UP
-        if phase == "error":
-            return self.C_WARN
-        return self.C_WHITE
-
-    def reload_history(self) -> None:
-        self.rows = self.store.fetch_all()
-        if self.rows:
-            self.selected_idx = min(self.selected_idx, len(self.rows) - 1)
-        else:
-            self.selected_idx = 0
-            self.detail_modal_open = False
 
     def _classify_physical_iface(self, iface: str, sys_name: str) -> tuple[str, str]:
         low = iface.lower()
@@ -777,6 +730,83 @@ class BlipTUI:
         finally:
             conn.close()
 
+
+class BlipTUI(SpeedTestRunner):
+    C_ACCENT = 1    # Electric Sky Blue (Interface, Edge & UI Accents)
+    C_DOWN = 2      # Emerald Green (Download)
+    C_UP = 3        # Soft Violet (Upload)
+    C_WARN = 4      # Warm Amber (Latency / Ping & Alerts)
+    C_MUTED = 5     # Slate Gray
+    C_SELECT = 6    # Selected Row Highlight
+    C_WHITE = 7     # Crisp Platinum White (Logo, Connection Profile, ISP Column)
+
+    def __init__(
+        self,
+        stdscr: curses.window,
+        size_preset_idx: int = 0,
+        privacy_mode: bool = False,
+        db_path: Path = DB_PATH,
+    ) -> None:
+        super().__init__()
+        self.stdscr = stdscr
+        self.store = HistoryStore(db_path)
+        self.rows: list[tuple] = []
+        self.selected_idx = 0
+        self.scroll_offset = 0
+
+        self.is_testing = False
+        self.privacy_mode = privacy_mode
+        self.detail_modal_open = False
+        self.size_preset_idx = size_preset_idx
+        self.anim_tick = 0
+        self.last_down_mb = SIZE_PRESETS[size_preset_idx][1] / 1_000_000
+        self.last_up_mb = SIZE_PRESETS[size_preset_idx][2] / 1_000_000
+
+        self._setup_colors()
+        self.stdscr.timeout(80)
+        self.reload_history()
+
+        threading.Thread(target=self._fetch_network_meta, daemon=True).start()
+
+    def _setup_colors(self) -> None:
+        curses.curs_set(0)
+        curses.use_default_colors()
+        if curses.COLORS >= 256:
+            curses.init_pair(self.C_ACCENT, 39, -1)
+            curses.init_pair(self.C_DOWN, 42, -1)
+            curses.init_pair(self.C_UP, 141, -1)
+            curses.init_pair(self.C_WARN, 214, -1)
+            curses.init_pair(self.C_MUTED, 244, -1)
+            curses.init_pair(self.C_SELECT, 255, 237)
+            curses.init_pair(self.C_WHITE, 255, -1)
+        else:
+            curses.init_pair(self.C_ACCENT, curses.COLOR_CYAN, -1)
+            curses.init_pair(self.C_DOWN, curses.COLOR_GREEN, -1)
+            curses.init_pair(self.C_UP, curses.COLOR_MAGENTA, -1)
+            curses.init_pair(self.C_WARN, curses.COLOR_YELLOW, -1)
+            curses.init_pair(self.C_MUTED, curses.COLOR_WHITE, -1)
+            curses.init_pair(self.C_SELECT, curses.COLOR_BLACK, curses.COLOR_CYAN)
+            curses.init_pair(self.C_WHITE, curses.COLOR_WHITE, -1)
+
+    def _active_color(self, phase: str) -> int:
+        if phase == "ping":
+            return self.C_WARN
+        if phase in ("download", "done"):
+            return self.C_DOWN
+        if phase == "upload":
+            return self.C_UP
+        if phase == "error":
+            return self.C_WARN
+        return self.C_WHITE
+
+    def reload_history(self) -> None:
+        self.rows = self.store.fetch_all()
+        if self.rows:
+            self.selected_idx = min(self.selected_idx, len(self.rows) - 1)
+        else:
+            self.selected_idx = 0
+            self.detail_modal_open = False
+
     def run_speed_test_worker(self) -> None:
         try:
             with self.state_lock:
@@ -855,16 +885,7 @@ class BlipTUI:
             self.put(y, x + 2, f" {title} ", border_attr | curses.A_BOLD)
 
     def _render_thick_bar(self, width: int, progress: float) -> str:
-        clamped = max(0.0, min(1.0, progress))
-        total_eighths = int(round(width * 8 * clamped))
-        full_cells = total_eighths // 8
-        rem_eighths = total_eighths % 8
-
-        if full_cells >= width:
-            return "█" * width
-        partial = H_EIGHTHS[rem_eighths] if rem_eighths > 0 else ""
-        empty_cells = width - full_cells - (1 if partial else 0)
-        return ("█" * full_cells) + partial + ("░" * max(0, empty_cells))
+        return render_thick_bar(width, progress)
 
     def _split_legacy_iface_vpn(self, raw_iface: str, raw_vpn: str) -> tuple[str, str]:
         """Handles both dedicated `vpn` columns and older rows formatted as `'Wi-Fi (en0) + VPN(utun0)'`."""
@@ -1135,8 +1156,16 @@ class BlipTUI:
         trends_x = max_x - margin - trends_w
         meta_max_w = (trends_x - meta_x - 2) if show_header_trends else (max_x - margin - meta_x)
 
+        version_txt = f"v{VERSION}"
         if privacy:
-            self.put(1, meta_x, "🔒 PRIVACY MODE ACTIVE", curses.color_pair(self.C_WARN) | curses.A_BOLD, meta_max_w)
+            privacy_banner = "🔒 PRIVACY MODE ACTIVE"
+            self.put(1, meta_x, privacy_banner, curses.color_pair(self.C_WARN) | curses.A_BOLD, meta_max_w)
+            ver_offset = len(privacy_banner) + 2
+            rem_meta_w = meta_max_w - ver_offset - 1
+            if rem_meta_w >= len(version_txt) + 2:
+                self.put(1, meta_x + ver_offset, f"• {version_txt}", curses.color_pair(self.C_MUTED), rem_meta_w)
+        else:
+            self.put(1, meta_x, version_txt, curses.color_pair(self.C_MUTED), meta_max_w)
         self.put(2, meta_x, "terminal bandwidth & latency monitor", curses.color_pair(self.C_MUTED), meta_max_w)
         self.put(3, meta_x, f"Interface: {disp_iface}", curses.color_pair(self.C_ACCENT), meta_max_w)
         self.put(4, meta_x, f"VPN      : {disp_vpn}", curses.color_pair(self.C_ACCENT), meta_max_w)
@@ -1455,9 +1484,398 @@ class BlipTUI:
                     self.status = f"Deleted run #{row_id} from history."
 
 
+class CliPrinter:
+    """ANSI 256-color stdout logger matching blip's semantic palette."""
+
+    CODES = {
+        "accent": "\033[38;5;39m",
+        "down": "\033[38;5;42m",
+        "up": "\033[38;5;141m",
+        "warn": "\033[38;5;214m",
+        "muted": "\033[38;5;244m",
+        "white": "\033[38;5;255m",
+        "bold": "\033[1m",
+        "reset": "\033[0m",
+    }
+
+    def __init__(self, use_color: bool, is_tty: bool) -> None:
+        self.use_color = use_color
+        self.is_tty = is_tty
+        self._has_inline = False
+
+    def style(self, text: str, *tokens: str) -> str:
+        if not self.use_color or not tokens:
+            return text
+        prefix = "".join(self.CODES.get(t, "") for t in tokens)
+        return f"{prefix}{text}{self.CODES['reset']}"
+
+    def ts(self) -> str:
+        return self.style(f"[{datetime.now().strftime('%H:%M:%S')}]", "muted")
+
+    def clear_inline(self) -> None:
+        if self._has_inline and self.is_tty:
+            sys.stdout.write("\r\033[2K")
+            sys.stdout.flush()
+            self._has_inline = False
+
+    def log(self, message: str) -> None:
+        self.clear_inline()
+        print(f"{self.ts()} {message}", flush=True)
+
+    def inline(self, message: str) -> None:
+        if not self.is_tty:
+            return
+        sys.stdout.write(f"\r\033[2K{message}")
+        sys.stdout.flush()
+        self._has_inline = True
+
+
+def _format_profile_fields(runner: SpeedTestRunner, privacy: bool) -> dict[str, str]:
+    """Formats connection & edge fields with consistent Privacy Mode redaction."""
+    with runner.state_lock:
+        isp, asn, location, ip = runner.isp, runner.asn, runner.location, runner.ip
+        colo_display, edge_server, tls_ver = runner.colo_display, runner.edge_server, runner.tls_version
+        iface_summary, iface_type, vpn_name, lan_ip = (
+            runner.iface_summary,
+            runner.iface_type,
+            runner.vpn_name,
+            runner.lan_ip,
+        )
+
+    if privacy:
+        return {
+            "isp": "ISP Hidden (AS•••••)" if asn else "ISP Hidden",
+            "location": "Location Hidden",
+            "ip": "•••.•••.•••.•••",
+            "lan_ip": "•••.•••.•••.•••",
+            "iface": f"{iface_type} (•••)",
+            "vpn": "•••" if vpn_name else "",
+            "edge": "••• (Location Hidden)",
+            "server": edge_server,
+            "protocol": f"HTTP/1.1  •  {tls_ver}",
+        }
+    return {
+        "isp": f"{isp} ({asn})" if (asn and asn not in str(isp)) else str(isp),
+        "location": str(location),
+        "ip": str(ip),
+        "lan_ip": str(lan_ip),
+        "iface": str(iface_summary),
+        "vpn": str(vpn_name) if vpn_name else "",
+        "edge": str(colo_display),
+        "server": edge_server,
+        "protocol": f"HTTP/1.1  •  {tls_ver}",
+    }
+
+
+def run_cli_test(
+    size_preset_idx: int,
+    privacy: bool,
+    save_history: bool,
+    db_path: Path,
+    as_json: bool,
+    no_color: bool,
+) -> int:
+    """Runs a non-TUI speed test and prints detailed, themed logs (or JSON) to stdout."""
+    is_tty = sys.stdout.isatty()
+    use_color = is_tty and not no_color and not os.environ.get("NO_COLOR") and not as_json
+    out = CliPrinter(use_color=use_color, is_tty=is_tty)
+
+    size_label, down_bytes, up_bytes = SIZE_PRESETS[size_preset_idx]
+    runner = SpeedTestRunner()
+
+    if not as_json:
+        dot = out.style("●", "accent", "bold")
+        title = out.style(f"blip v{VERSION}", "white", "bold")
+        sub = out.style("terminal bandwidth & latency monitor", "muted")
+        print(f"{dot} {title} — {sub}", flush=True)
+        if privacy:
+            print(out.style("🔒 PRIVACY MODE ACTIVE (PII redacted)", "warn", "bold"), flush=True)
+        print(
+            out.style(
+                f"   Payload: {size_label} ({down_bytes // 1_000_000} MB ↓ / {up_bytes // 1_000_000} MB ↑)",
+                "muted",
+            ),
+            flush=True,
+        )
+        out.log(out.style("Detecting local interface & network metadata...", "white"))
+
+    runner._fetch_network_meta()
+    meta = _format_profile_fields(runner, privacy)
+
+    if not as_json:
+        out.log(out.style("Connection Profile & Edge Route:", "accent", "bold"))
+        profile_rows = [
+            ("ISP", meta["isp"], "white"),
+            ("Location", meta["location"], "white"),
+            ("Interface", f"{meta['iface']}  •  LAN: {meta['lan_ip']}", "accent"),
+        ]
+        if meta["vpn"]:
+            profile_rows.append(("VPN", meta["vpn"], "accent"))
+        profile_rows.extend(
+            [
+                ("Edge Node", meta["edge"], "warn" if privacy else "accent"),
+                ("Server", meta["server"], "white"),
+                ("Protocol", meta["protocol"], "white"),
+                ("Public IP", meta["ip"], "warn" if privacy else "white"),
+            ]
+        )
+        for lbl, val, col in profile_rows:
+            print(f"           {out.style(f'{lbl:<10}:', 'muted')} {out.style(val, col)}", flush=True)
+
+    result: dict[str, object] = {}
+    error_holder: list[Exception] = []
+    done_event = threading.Event()
+
+    def _worker() -> None:
+        try:
+            try:
+                res = runner._run_cloudflare_test(down_bytes, up_bytes)
+            except PermissionError:
+                res = runner._run_fallback_test(down_bytes, up_bytes)
+            ping_ms, down_mbps, up_mbps, actual_down_mb, actual_up_mb = res
+            result["ping_ms"] = ping_ms
+            result["down_mbps"] = down_mbps
+            result["up_mbps"] = up_mbps
+            result["down_mb"] = actual_down_mb
+            result["up_mb"] = actual_up_mb
+        except Exception as exc:
+            error_holder.append(exc)
+        finally:
+            done_event.set()
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    last_phase = ""
+    phase_colors = {"ping": "warn", "download": "down", "upload": "up"}
+    while not done_event.wait(0.08):
+        with runner.state_lock:
+            phase = runner.phase
+            status = runner.status
+            progress = runner.progress
+            ping_v, down_v, up_v = runner.ping_val, runner.down_val, runner.up_val
+
+        if not as_json:
+            if phase != last_phase and phase in phase_colors:
+                if last_phase == "ping" and ping_v not in ("--", "..."):
+                    out.log(f"{out.style('Latency  :', 'muted')} {out.style(f'{ping_v} ms', 'warn', 'bold')}")
+                elif last_phase == "download" and down_v not in ("--", "..."):
+                    out.log(f"{out.style('Download :', 'muted')} {out.style(f'{down_v} Mbps', 'down', 'bold')}")
+                out.log(out.style(f"▸ {status}", phase_colors[phase], "bold"))
+                last_phase = phase
+
+            if is_tty and phase in phase_colors:
+                col = phase_colors[phase]
+                bar = render_thick_bar(24, progress)
+                pct = f"{int(progress * 100):>3}%"
+                live_metric = ""
+                if phase == "download" and down_v not in ("--", "..."):
+                    live_metric = f"  {down_v} Mbps"
+                elif phase == "upload" and up_v not in ("--", "..."):
+                    live_metric = f"  {up_v} Mbps"
+                out.inline(f"           {out.style(bar, col)} {out.style(pct, col, 'bold')}{out.style(live_metric, col)}")
+
+    out.clear_inline()
+
+    if error_holder:
+        err_msg = str(error_holder[0])
+        if as_json:
+            print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+        else:
+            print(f"{out.ts()} {out.style(f'✖ Test failed: {err_msg}', 'warn', 'bold')}", file=sys.stderr)
+        return 1
+
+    ping_ms = float(result["ping_ms"])
+    down_mbps = float(result["down_mbps"])
+    up_mbps = float(result["up_mbps"])
+    actual_down_mb = float(result["down_mb"])
+    actual_up_mb = float(result["up_mb"])
+
+    if not as_json:
+        if last_phase == "ping":
+            out.log(f"{out.style('Latency  :', 'muted')} {out.style(f'{ping_ms:.1f} ms', 'warn', 'bold')}")
+        elif last_phase == "download":
+            out.log(f"{out.style('Download :', 'muted')} {out.style(f'{down_mbps:.2f} Mbps', 'down', 'bold')}")
+        elif last_phase == "upload":
+            out.log(f"{out.style('Upload   :', 'muted')} {out.style(f'{up_mbps:.2f} Mbps', 'up', 'bold')}")
+
+    if save_history:
+        with runner.state_lock:
+            raw_isp = runner.isp
+            raw_loc = runner.location
+            raw_ip = runner.ip
+            raw_iface = runner.iface_summary
+            raw_vpn = runner.vpn_name
+            raw_edge = runner.colo_display
+        store = HistoryStore(db_path)
+        store.save(
+            ping_ms,
+            down_mbps,
+            up_mbps,
+            raw_isp,
+            raw_loc,
+            raw_ip,
+            raw_iface,
+            raw_vpn,
+            actual_down_mb,
+            actual_up_mb,
+            raw_edge,
+        )
+
+    final_meta = _format_profile_fields(runner, privacy)
+
+    if as_json:
+        payload = {
+            "ok": True,
+            "version": VERSION,
+            "tested_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "privacy_mode": privacy,
+            "saved": save_history,
+            "db_path": str(db_path) if save_history else None,
+            "ping_ms": round(ping_ms, 1),
+            "download_mbps": round(down_mbps, 2),
+            "upload_mbps": round(up_mbps, 2),
+            "down_mb": round(actual_down_mb, 1),
+            "up_mb": round(actual_up_mb, 1),
+            "profile": final_meta,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    box_w = 58
+    title_txt = " BLIP SUMMARY "
+    top_border = "╭─" + title_txt + "─" * (box_w - 3 - len(title_txt)) + "╮"
+    bot_border = "╰" + "─" * (box_w - 2) + "╯"
+    print(out.style(top_border, "accent"))
+
+    summary_lines = [
+        ("Latency", f"{ping_ms:.1f} ms", "warn"),
+        ("Download", f"{down_mbps:.2f} Mbps ({actual_down_mb:.0f} MB)", "down"),
+        ("Upload", f"{up_mbps:.2f} Mbps ({actual_up_mb:.0f} MB)", "up"),
+        ("Edge", f"{final_meta['edge']} • {final_meta['server']}", "accent"),
+    ]
+    for lbl, val, col in summary_lines:
+        raw_content = f" {lbl:<9}: {val}"
+        if len(raw_content) > box_w - 2:
+            raw_content = raw_content[: box_w - 5] + "..."
+        pad = " " * max(0, (box_w - 2) - len(raw_content))
+        styled_line = (
+            out.style("│", "accent")
+            + out.style(f" {lbl:<9}: ", "muted")
+            + out.style(raw_content[len(lbl) + 4 :] if len(raw_content) > len(lbl) + 4 else val, col, "bold")
+            + pad
+            + out.style("│", "accent")
+        )
+        print(styled_line)
+
+    print(out.style(bot_border, "accent"))
+
+    if save_history:
+        out.log(out.style(f"● Saved result to {db_path}", "down"))
+    else:
+        out.log(out.style("● Skipped saving (--no-save)", "muted"))
+
+    sig = (
+        out.style("made with ", "muted")
+        + out.style("♥", "warn", "bold")
+        + out.style(" by ", "muted")
+        + out.style("piccogeek.com", "accent")
+    )
+    print(sig)
+
+    return 0
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="blip",
+        description="blip — zero-dependency terminal bandwidth & latency monitor",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "examples:\n"
+            "  blip                        Launch interactive TUI\n"
+            "  blip --run                  Run a speed test in headless CLI mode\n"
+            "  blip --run --size 50        Run 50 MB download / 20 MB upload test\n"
+            "  blip --run --privacy        Run CLI test with PII redacted\n"
+            "  blip --run --json --no-save Output JSON without writing to history.db\n"
+        ),
+    )
+    parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"blip v{VERSION}",
+    )
+    parser.add_argument(
+        "--run",
+        "--cli",
+        action="store_true",
+        dest="run_cli",
+        help="Run speed test in non-TUI CLI mode and print detailed logs to stdout",
+    )
+    parser.add_argument(
+        "-s",
+        "--size",
+        type=int,
+        choices=[25, 50, 100],
+        default=25,
+        help="Download payload size preset in MB: 25 (default), 50, or 100",
+    )
+    parser.add_argument(
+        "-p",
+        "--privacy",
+        action="store_true",
+        help="Enable Privacy Mode (redact ISP, location, IPs, interface device, VPN, edge)",
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Do not save CLI test result to SQLite history (CLI mode only)",
+    )
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=DB_PATH,
+        help=f"Path to SQLite history database (default: {DB_PATH})",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output CLI test result as JSON (implies --run)",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="Disable ANSI colors in CLI mode",
+    )
+    return parser
+
+
 def main() -> None:
+    args = build_arg_parser().parse_args()
+    size_map = {25: 0, 50: 1, 100: 2}
+    preset_idx = size_map[args.size]
+
+    if args.run_cli or args.json:
+        raise SystemExit(
+            run_cli_test(
+                size_preset_idx=preset_idx,
+                privacy=args.privacy,
+                save_history=not args.no_save,
+                db_path=args.db,
+                as_json=args.json,
+                no_color=args.no_color,
+            )
+        )
+
     os.environ.setdefault("ESCDELAY", "25")
-    curses.wrapper(lambda stdscr: BlipTUI(stdscr).loop())
+    curses.wrapper(
+        lambda stdscr: BlipTUI(
+            stdscr,
+            size_preset_idx=preset_idx,
+            privacy_mode=args.privacy,
+            db_path=args.db,
+        ).loop()
+    )
 
 
 if __name__ == "__main__":
