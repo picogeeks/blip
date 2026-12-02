@@ -4,7 +4,7 @@
 ██████╗ ██║██║██╔══██╗
 ██████╔╝██║██║██████╔╝
 ╚═════╝ ╚═╝╚═╝██╔═══╝ 
-made with ♥ by piccogeek.com
+made with ♥ by picogeeks.com
 ```
 
 # blip
@@ -130,3 +130,9 @@ When Privacy Mode is enabled (`-p` / `--privacy` or `P` in the TUI), `blip` reda
 - **Interface:** Keeps media type (`Wi-Fi`, `Ethernet`), masks device name as `(•••)`
 - **VPN:** `•••` when active (blank when inactive)
 - **Edge Node:** `••• (Location Hidden)`
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Soumitri Pattnaik • [picogeeks.com](https://picogeeks.com)

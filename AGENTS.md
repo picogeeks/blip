@@ -33,7 +33,7 @@
   - Animated status dot (`LOGO_DOTS = ("·", "▪", "■", "▪")`) replaces `●` while testing.
   - 3-row animated equalizer (`PULSE_BARS`) renders beside the logo during active tests.
 - **Creator Signature:** Rendered directly beneath the logo on `y=6, x=margin`:
-  - `made with ` (`C_MUTED`) + `♥` (`C_WARN | A_BOLD`) + ` by ` (`C_MUTED`) + `piccogeek.com` (`C_ACCENT`).
+  - `made with ` (`C_MUTED`) + `♥` (`C_WARN | A_BOLD`) + ` by ` (`C_MUTED`) + `picogeeks.com` (`C_ACCENT`).
   - Do not remove, alter, or relocate this signature unless explicitly instructed.
 
 ---

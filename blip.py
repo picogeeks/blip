@@ -1150,7 +1150,7 @@ class BlipTUI(SpeedTestRunner):
         self.put(6, margin, "made with ", curses.color_pair(self.C_MUTED))
         self.put(6, margin + 10, "♥", curses.color_pair(self.C_WARN) | curses.A_BOLD)
         self.put(6, margin + 11, " by ", curses.color_pair(self.C_MUTED))
-        self.put(6, margin + 15, "piccogeek.com", curses.color_pair(self.C_ACCENT))
+        self.put(6, margin + 15, "picogeeks.com", curses.color_pair(self.C_ACCENT))
 
         info_x = margin + 24
         if is_testing:
@@ -1790,7 +1790,7 @@ def run_cli_test(
         out.style("made with ", "muted")
         + out.style("♥", "warn", "bold")
         + out.style(" by ", "muted")
-        + out.style("piccogeek.com", "accent")
+        + out.style("picogeeks.com", "accent")
     )
     print(sig)
 
@@ -1937,7 +1937,7 @@ def run_cli_history(
         out.style("made with ", "muted")
         + out.style("♥", "warn", "bold")
         + out.style(" by ", "muted")
-        + out.style("piccogeek.com", "accent")
+        + out.style("picogeeks.com", "accent")
     )
     print(sig, flush=True)
     return 0
