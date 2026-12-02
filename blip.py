@@ -209,6 +209,16 @@ def render_thick_bar(width: int, progress: float) -> str:
     return ("█" * full_cells) + partial + ("░" * max(0, empty_cells))
 
 
+def split_legacy_iface_vpn(raw_iface: str, raw_vpn: str) -> tuple[str, str]:
+    """Handles both dedicated `vpn` columns and older rows formatted as `'Wi-Fi (en0) + VPN(utun0)'`."""
+    iface_s = str(raw_iface or "Unknown")
+    vpn_s = str(raw_vpn or "").strip()
+    if not vpn_s and " + VPN(" in iface_s and iface_s.endswith(")"):
+        base, tail = iface_s.split(" + VPN(", 1)
+        return base.strip(), tail[:-1].strip()
+    return iface_s, vpn_s
+
+
 class HistoryStore:
     """Thread-safe local SQLite storage with automatic schema migration."""
 
@@ -900,12 +910,7 @@ class BlipTUI(SpeedTestRunner):
 
     def _split_legacy_iface_vpn(self, raw_iface: str, raw_vpn: str) -> tuple[str, str]:
         """Handles both dedicated `vpn` columns and older rows formatted as `'Wi-Fi (en0) + VPN(utun0)'`."""
-        iface_s = str(raw_iface or "Unknown")
-        vpn_s = str(raw_vpn or "").strip()
-        if not vpn_s and " + VPN(" in iface_s and iface_s.endswith(")"):
-            base, tail = iface_s.split(" + VPN(", 1)
-            return base.strip(), tail[:-1].strip()
-        return iface_s, vpn_s
+        return split_legacy_iface_vpn(raw_iface, raw_vpn)
 
     def _draw_header_trends(
         self, y: int, x: int, w: int, rows: list[tuple], selected_idx: int
@@ -1792,6 +1797,152 @@ def run_cli_test(
     return 0
 
 
+def run_cli_history(
+    limit: int,
+    privacy: bool,
+    db_path: Path,
+    as_json: bool,
+    no_color: bool,
+) -> int:
+    """Prints saved speed test history from SQLite to stdout (or JSON)."""
+    is_tty = sys.stdout.isatty()
+    use_color = is_tty and not no_color and not os.environ.get("NO_COLOR") and not as_json
+    out = CliPrinter(use_color=use_color, is_tty=is_tty)
+
+    all_rows = HistoryStore(db_path).fetch_all()
+    shown_rows = all_rows[:limit] if limit > 0 else all_rows
+
+    avg_d = sum(r[3] for r in all_rows) / len(all_rows) if all_rows else 0.0
+    avg_u = sum(r[4] for r in all_rows) / len(all_rows) if all_rows else 0.0
+    peak_d = max((r[3] for r in all_rows), default=0.0)
+
+    def _format_row(row: tuple) -> dict[str, object]:
+        r_id, tested_at, ping_ms, down_mbps, up_mbps, r_isp, r_loc, r_ip, r_iface, r_vpn, r_dmb, r_umb, r_edge = row
+        clean_iface, clean_vpn = split_legacy_iface_vpn(r_iface, r_vpn)
+        if privacy:
+            disp_isp = "ISP Hidden"
+            disp_loc = "Location Hidden"
+            disp_ip = "•••.•••.•••.•••"
+            disp_iface = (clean_iface.split(" (", 1)[0] + " (•••)") if " (" in clean_iface else clean_iface
+            disp_vpn = "•••" if clean_vpn else ""
+            disp_edge = "••• (Location Hidden)"
+        else:
+            disp_isp = str(r_isp or "Unknown")
+            disp_loc = str(r_loc or "Unknown")
+            disp_ip = str(r_ip or "")
+            disp_iface = clean_iface
+            disp_vpn = clean_vpn
+            disp_edge = format_edge_node(r_edge, privacy=False)
+        return {
+            "id": r_id,
+            "tested_at": tested_at,
+            "ping_ms": round(ping_ms, 1),
+            "download_mbps": round(down_mbps, 2),
+            "upload_mbps": round(up_mbps, 2),
+            "down_mb": round(r_dmb, 1),
+            "up_mb": round(r_umb, 1),
+            "iface": disp_iface,
+            "vpn": disp_vpn,
+            "edge": disp_edge,
+            "isp": disp_isp,
+            "location": disp_loc,
+            "ip": disp_ip,
+        }
+
+    formatted = [_format_row(r) for r in shown_rows]
+
+    if as_json:
+        payload = {
+            "ok": True,
+            "version": VERSION,
+            "db_path": str(db_path),
+            "privacy_mode": privacy,
+            "total_runs": len(all_rows),
+            "shown_runs": len(formatted),
+            "stats": {
+                "avg_download_mbps": round(avg_d, 2),
+                "avg_upload_mbps": round(avg_u, 2),
+                "peak_download_mbps": round(peak_d, 2),
+            },
+            "runs": formatted,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    for line in build_logo_lines("●"):
+        print(out.style(line, "white", "bold"), flush=True)
+    dot = out.style("●", "accent", "bold")
+    title = out.style(f"blip v{VERSION}", "white", "bold")
+    sub = out.style("test history", "muted")
+    print(f"{dot} {title} — {sub}", flush=True)
+    if privacy:
+        print(out.style("🔒 PRIVACY MODE ACTIVE (PII redacted)", "warn", "bold"), flush=True)
+
+    if not all_rows:
+        print(out.style(f"No test history found in {db_path}.", "muted"), flush=True)
+        return 0
+
+    stats_line = (
+        out.style(f"Runs: {len(all_rows)}", "white", "bold")
+        + out.style("  •  ", "muted")
+        + out.style(f"Showing: {len(formatted)}", "muted")
+        + out.style("  •  ", "muted")
+        + out.style(f"Avg ↓: {avg_d:.2f} Mbps", "down", "bold")
+        + out.style("  •  ", "muted")
+        + out.style(f"Avg ↑: {avg_u:.2f} Mbps", "up", "bold")
+        + out.style("  •  ", "muted")
+        + out.style(f"Peak ↓: {peak_d:.2f} Mbps", "down")
+    )
+    print(stats_line, flush=True)
+    print(out.style("─" * 102, "muted"), flush=True)
+
+    header = (
+        f"{'#':>4}  {'Date & Time':<16}  {'Ping':>8}  {'Down':>11}  {'Up':>11}  "
+        f"{'Size':>7}  {'Interface':<14}  {'VPN':<8}  {'ISP & Location'}"
+    )
+    print(out.style(header, "muted", "bold"), flush=True)
+    print(out.style("─" * 102, "muted"), flush=True)
+
+    for item in formatted:
+        size_str = f"{item['down_mb']:.0f}/{item['up_mb']:.0f}M"
+        iface_str = str(item["iface"])[:14]
+        vpn_str = str(item["vpn"])[:8]
+        isp_loc = f"{item['isp']} ({item['location']})"
+        if len(isp_loc) > 30:
+            isp_loc = isp_loc[:27] + "..."
+
+        row_line = (
+            out.style(f"{item['id']:>4}", "muted")
+            + "  "
+            + out.style(f"{item['tested_at']:<16}", "white")
+            + "  "
+            + out.style(f"{item['ping_ms']:>5.1f} ms", "warn")
+            + "  "
+            + out.style(f"{item['download_mbps']:>6.2f} Mbps", "down", "bold")
+            + "  "
+            + out.style(f"{item['upload_mbps']:>6.2f} Mbps", "up", "bold")
+            + "  "
+            + out.style(f"{size_str:>7}", "muted")
+            + "  "
+            + out.style(f"{iface_str:<14}", "accent")
+            + "  "
+            + out.style(f"{vpn_str:<8}", "accent")
+            + "  "
+            + out.style(isp_loc, "white")
+        )
+        print(row_line, flush=True)
+
+    print(out.style("─" * 102, "muted"), flush=True)
+    sig = (
+        out.style("made with ", "muted")
+        + out.style("♥", "warn", "bold")
+        + out.style(" by ", "muted")
+        + out.style("piccogeek.com", "accent")
+    )
+    print(sig, flush=True)
+    return 0
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="blip",
@@ -1804,6 +1955,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "  blip --run --size 50        Run 50 MB download / 20 MB upload test\n"
             "  blip --run --privacy        Run CLI test with PII redacted\n"
             "  blip --run --json --no-save Output JSON without writing to history.db\n"
+            "  blip --history              Show recent 20 runs from history.db\n"
+            "  blip --history 0 --json     Dump all saved runs as JSON\n"
         ),
     )
     parser.add_argument(
@@ -1818,6 +1971,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="run_cli",
         help="Run speed test in non-TUI CLI mode and print detailed logs to stdout",
+    )
+    parser.add_argument(
+        "--history",
+        nargs="?",
+        const=20,
+        type=int,
+        metavar="N",
+        help="Print saved test history from SQLite to stdout (default: 20 runs, 0 for all)",
     )
     parser.add_argument(
         "-s",
@@ -1861,6 +2022,17 @@ def main() -> None:
     args = build_arg_parser().parse_args()
     size_map = {25: 0, 50: 1, 100: 2}
     preset_idx = size_map[args.size]
+
+    if args.history is not None:
+        raise SystemExit(
+            run_cli_history(
+                limit=args.history,
+                privacy=args.privacy,
+                db_path=args.db,
+                as_json=args.json,
+                no_color=args.no_color,
+            )
+        )
 
     if args.run_cli or args.json:
         raise SystemExit(

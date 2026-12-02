@@ -63,6 +63,12 @@ python3 blip.py --run --privacy
 
 # Output structured JSON without saving to history.db
 python3 blip.py --run --json --no-save
+
+# Print the 20 most recent saved runs from history.db
+python3 blip.py --history
+
+# Dump all saved runs as JSON with Privacy Mode enabled
+python3 blip.py --history 0 --privacy --json
 ```
 
 ---
@@ -87,6 +93,7 @@ python3 blip.py --run --json --no-save
 | :--- | :--- | :--- |
 | `-v`, `--version` | — | Show `blip` version and exit |
 | `--run`, `--cli` | `False` | Run speed test in non-TUI CLI mode and print logs to `stdout` |
+| `--history [N]` | `20` | Print saved test history from SQLite to `stdout` (`0` for all runs) |
 | `-s`, `--size {25,50,100}` | `25` | Download payload preset in MB (`25`, `50`, or `100`) |
 | `-p`, `--privacy` | `False` | Enable Privacy Mode (redact ISP, location, IPs, device, VPN, edge) |
 | `--no-save` | `False` | Do not save CLI test result to SQLite history (CLI mode only) |
