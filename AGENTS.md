@@ -10,6 +10,8 @@
   - Guard all shared UI/telemetry attributes with `self.state_lock` (`threading.Lock`).
   - Guard all SQLite operations in `HistoryStore` with `self.lock` (`threading.Lock`) and `check_same_thread=False`.
 - **Fast Escape Key Handling:** Set `os.environ.setdefault("ESCDELAY", "25")` before `curses.wrapper(...)` so `[Esc]` closes modals immediately without terminal delay.
+- **Supported Platforms & Packaging:** All features must work across **macOS and Linux** on both **`x86_64` and `arm64`** architectures—both when run directly (`python3 blip.py`) and when packaged as a standalone PyInstaller binary.
+- **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--run`, `--history`, `--json`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, and `--db` consistent where applicable). Some interactive actions (such as deleting runs with `[D]`) are intentionally TUI-exclusive, so consider CLI parity deliberately rather than assuming every TUI action requires a CLI flag.
 
 ---
 
@@ -122,7 +124,7 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - **Never Launch Full TUI in Non-Interactive Shells:** Do **not** execute `python3 blip.py` directly in a headless/non-TTY agent subshell—`curses.wrapper()` will either fail with `setupterm: could not find terminal` or block indefinitely waiting on `getch()`.
 - **Mandatory Syntax & Logic Verification:**
   - Always run `python3 -m py_compile blip.py` after any edit.
-  - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `_split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports.
+  - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports, and verify CLI modes (`--history`, `--json`) against an isolated temp DB when touched.
 - **Protect Live User History (`~/.blip/history.db`):**
   - Never instantiate `HistoryStore()` with default arguments during automated tests. Always pass an isolated temporary path (e.g., `HistoryStore(Path("/tmp/blip_test.db"))`) and clean up temporary files afterward.
 - **Row-Budget Check (`82x27` Minimum):**

@@ -9,9 +9,9 @@ made with ♥ by piccogeek.com
 
 # blip
 
-**A zero-dependency terminal bandwidth & latency monitor.**
+**A fast, zero-dependency internet speed test CLI + TUI for your terminal.**
 
-`blip` is a self-contained, single-file Python 3 Terminal User Interface (TUI) and CLI internet speed test & historical bandwidth monitor. It measures latency, download, and upload throughput, detects your active network interface and VPN tunnel, resolves your edge node, and stores run history in SQLite.
+`blip` is an internet speed test CLI and interactive TUI for **macOS and Linux** (`x86_64` & `arm64`)—with nothing to install beyond Python 3. Launch the **interactive terminal dashboard** for live speed graphs and run history, or use **CLI & JSON mode** for quick checks, logs, and automation—complete with automatic VPN/interface detection, edge server info, and built-in Privacy Mode.
 
 ---
 
@@ -35,7 +35,6 @@ An automated install script and standalone PyInstaller binaries are planned for:
 | :--- | :--- |
 | **macOS** | `x86_64` (Intel), `arm64` (Apple Silicon) |
 | **Linux** | `x86_64`, `arm64` (`aarch64`) |
-| **Windows** | `x86_64`, `arm64` |
 
 Once available, the install script will download the matching PyInstaller binary for your OS/architecture and place `blip` onto your system `PATH` with no Python runtime required.
 
@@ -114,7 +113,7 @@ python3 blip.py --history 0 --privacy --json
 ## Features & Details
 
 - **Zero External Dependencies:** Built entirely on the Python 3 standard library (`curses`, `sqlite3`, `http.client`, `ssl`, `threading`, `json`, `argparse`).
-- **Interactive TUI (`curses`):** Rounded Unicode box layout, 256-color semantic palette (with automatic 16-color fallback), live animated status dot and equalizer bars, sub-character eighth-block progress bar, `SPEED TRENDS` sparklines synced to your selected row, and an `82x27` minimum terminal layout guard.
+- **Interactive Terminal Dashboard:** Watch latency, download, and upload speeds update in real time with smooth progress animations, historical speed-trend sparklines, color-coded metric cards, and a browsable run history with full detail inspection.
 - **Resilient Speed Test Engine:**
   - **Primary (`speed.cloudflare.com`):** Fetches metadata (`/meta`), measures median RTT over 4 timed requests after warmup, and streams download (`/__down`) and upload (`/__up`) payloads.
   - **Automatic Fallback:** Falls back to `ipinfo.io`, `nbg1-speed.hetzner.com`, and `postman-echo.com` if Cloudflare returns an HTTP 403 / WAF block.
