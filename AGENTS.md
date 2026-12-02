@@ -32,6 +32,7 @@
   - 3-row animated equalizer (`PULSE_BARS`) renders beside the logo during active tests.
 - **Creator Signature:** Rendered directly beneath the logo on `y=6, x=margin`:
   - `made with ` (`C_MUTED`) + `♥` (`C_WARN | A_BOLD`) + ` by ` (`C_MUTED`) + `piccogeek.com` (`C_ACCENT`).
+  - Do not remove, alter, or relocate this signature unless explicitly instructed.
 
 ---
 
@@ -117,8 +118,16 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 
 ---
 
-## 6. Coding Conventions for Agents
-- Keep all `curses` writes routed through `self.put(y, x, text, attr, max_w)` so out-of-bounds terminal writes are safely clipped and never raise `curses.error`.
-- Preserve exact column alignment when adding fields to `CONNECTION PROFILE`, `EDGE & ROUTE`, `_draw_detail_modal`, or the `TEST HISTORY` table.
-- When modifying UI row heights, verify that `hist_h = max_y - hist_y - 2` leaves at least 2 visible history rows at the minimum `82x27` terminal size.
+## 6. Verification & Testing Guardrails (For Coding Agents)
+- **Never Launch Full TUI in Non-Interactive Shells:** Do **not** execute `python3 blip.py` directly in a headless/non-TTY agent subshell—`curses.wrapper()` will either fail with `setupterm: could not find terminal` or block indefinitely waiting on `getch()`.
+- **Mandatory Syntax & Logic Verification:**
+  - Always run `python3 -m py_compile blip.py` after any edit.
+  - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `_split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports.
+- **Protect Live User History (`~/.blip/history.db`):**
+  - Never instantiate `HistoryStore()` with default arguments during automated tests. Always pass an isolated temporary path (e.g., `HistoryStore(Path("/tmp/blip_test.db"))`) and clean up temporary files afterward.
+- **Row-Budget Check (`82x27` Minimum):**
+  - After any vertical layout change, verify mathematically that at `max_y = 27` (`thick_rows = 1`), `hist_y` leaves `hist_h = max_y - hist_y - 2 >= 7` so at least 2 history rows remain visible above the footer.
+- **Safe Curses Drawing:**
+  - Route all terminal writes through `self.put(y, x, text, attr, max_w)` so out-of-bounds writes are safely clipped and never raise `curses.error`.
+  - Preserve exact column alignment when adding fields to `CONNECTION PROFILE`, `EDGE & ROUTE`, `_draw_detail_modal`, or the `TEST HISTORY` table.
 
