@@ -29,6 +29,17 @@ PULSE_BARS = (
 H_EIGHTHS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
 SPARK_BARS = ("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
 
+
+def build_logo_lines(dot: str = "●") -> tuple[str, ...]:
+    """Returns the 5-line ANSI Shadow wordmark with the given status dot."""
+    return (
+        f"██╗     ██╗ {dot}        ",
+        "██║     ██║██╗██████╗ ",
+        "██████╗ ██║██║██╔══██╗",
+        "██████╔╝██║██║██████╔╝",
+        "╚═════╝ ╚═╝╚═╝██╔═══╝ ",
+    )
+
 # (Label, Download Bytes, Upload Bytes) — Index 0 is the default
 SIZE_PRESETS = (
     ("25 MB", 25_000_000, 10_000_000),
@@ -1126,13 +1137,7 @@ class BlipTUI(SpeedTestRunner):
 
         # ── 1. Compact 5-Line ANSI Shadow Logo + Signature + Header Trends ──
         dot = LOGO_DOTS[self.anim_tick] if is_testing else "●"
-        logo_lines = (
-            f"██╗     ██╗ {dot}        ",
-            "██║     ██║██╗██████╗ ",
-            "██████╗ ██║██║██╔══██╗",
-            "██████╔╝██║██║██████╔╝",
-            "╚═════╝ ╚═╝╚═╝██╔═══╝ ",
-        )
+        logo_lines = build_logo_lines(dot)
         for i, line in enumerate(logo_lines):
             self.put(1 + i, margin, line, active_attr)
 
@@ -1584,6 +1589,8 @@ def run_cli_test(
     runner = SpeedTestRunner()
 
     if not as_json:
+        for line in build_logo_lines("●"):
+            print(out.style(line, "white", "bold"), flush=True)
         dot = out.style("●", "accent", "bold")
         title = out.style(f"blip v{VERSION}", "white", "bold")
         sub = out.style("terminal bandwidth & latency monitor", "muted")
