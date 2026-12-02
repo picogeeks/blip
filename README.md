@@ -15,6 +15,20 @@ made with ♥ by picogeeks.com
 
 ---
 
+## Demo
+
+### Interactive TUI
+
+![blip interactive TUI demo](assets/demo-tui.gif)
+
+### Headless CLI & JSON Mode
+
+![blip headless CLI demo](assets/demo-cli.gif)
+
+> Both recordings run in **Privacy Mode** (`--privacy`), so ISP, location, IPs, interface, VPN, and edge node are redacted. Regenerate them locally with [`./assets/record.sh`](assets/record.sh) (requires [VHS](https://github.com/charmbracelet/vhs)).
+
+---
+
 ## Installation
 
 ### Run from Source (Available Now)

@@ -1,0 +1,21 @@
+# Records the headless CLI mode for the README. Run via assets/record.sh
+# (privacy mode keeps real ISP/IP/interface out of the published GIF).
+#
+#   vhs assets/demo-cli.tape
+
+Output assets/demo-cli.gif
+
+Set FontSize 15
+Set Width 1240
+Set Height 620
+Set Padding 12
+Set TypingSpeed 30ms
+Set PlaybackSpeed 2
+
+Sleep 400ms
+Type "python3 blip.py --run --privacy --no-save"
+Enter
+
+# Live ping -> download -> upload logging, then the BLIP SUMMARY box.
+Sleep 24s
+Sleep 3s

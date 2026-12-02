@@ -127,9 +127,29 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports, and verify CLI modes (`--history`, `--json`) against an isolated temp DB when touched.
 - **Protect Live User History (`~/.blip/history.db`):**
   - Never instantiate `HistoryStore()` with default arguments during automated tests. Always pass an isolated temporary path (e.g., `HistoryStore(Path("/tmp/blip_test.db"))`) and clean up temporary files afterward.
+  - **Demo recording must never touch live history:** `assets/demo-tui.tape` must always pass `--db assets/demo.db`. The TUI recording performs a *real* speed test that saves a real result row. Seed via `python3 assets/seed_demo_db.py assets/demo.db`, and never point that script at `~/.blip/history.db`.
 - **Row-Budget Check (`82x27` Minimum):**
   - After any vertical layout change, verify mathematically that at `max_y = 27` (`thick_rows = 1`), `hist_y` leaves `hist_h = max_y - hist_y - 2 >= 7` so at least 2 history rows remain visible above the footer.
 - **Safe Curses Drawing:**
   - Route all terminal writes through `self.put(y, x, text, attr, max_w)` so out-of-bounds writes are safely clipped and never raise `curses.error`.
   - Preserve exact column alignment when adding fields to `CONNECTION PROFILE`, `EDGE & ROUTE`, `_draw_detail_modal`, or the `TEST HISTORY` table.
+
+---
+
+## 7. README Demo Assets (`assets/`)
+The top-level `README.md` embeds two GIFs generated with [VHS](https://github.com/charmbracelet/vhs):
+
+| Asset | Role |
+| :--- | :--- |
+| `assets/demo-tui.gif` | Interactive TUI recording (live test + detail modal) |
+| `assets/demo-cli.gif` | Headless CLI recording (`--run`) |
+| `assets/demo-tui.tape` / `assets/demo-cli.tape` | VHS scripts that produce them |
+| `assets/seed_demo_db.py` | Seeds `assets/demo.db` with fake runs for the history table & sparklines |
+| `assets/record.sh` | Single-command regeneration (seed → record both tapes) |
+
+- **Re-record after** any change to TUI layout, CLI output format, color palette, footer keybindings, or branding/signature. Stale GIFs misrepresent the app; run `./assets/record.sh`. See `assets/README.md` for tape details.
+- **Dev-only tooling:** VHS/`ttyd`/`ffmpeg` are recording dependencies only. The zero-dependency rule governs `blip.py` runtime imports—never import from `assets/`, and never let `vhs` become a runtime requirement.
+- **Keep recordings in Privacy Mode:** both tapes pass `--privacy` so ISP, location, IPs, interface, VPN, and edge node stay redacted.
+- **Respect the size floor:** changing a tape's `FontSize`/`Width`/`Height` requires re-verifying the `82x27` minimum with `stty size` inside a probe tape.
+- **Never commit** `assets/demo.db` (covered by `*.db` in `.gitignore`); it is regenerated throwaway state.
 
