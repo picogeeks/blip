@@ -157,6 +157,7 @@ The top-level `README.md` embeds two GIFs generated with [VHS](https://github.co
 
 ## 8. Release & Packaging
 - **Binaries live in GitHub Releases, never in git:** `build/`, `dist/`, and `*.spec` are gitignored. A tag push triggers `.github/workflows/release.yml`, which builds and attaches the assets.
+- **Public repository requirement:** Release assets and `install.sh` are fetched without authentication. Keep the repository public; a private repo makes the installer and the `verify-release` / `verify-install-script` jobs fail.
 - **Tag/version contract:** The release tag must match `VERSION` in `blip.py` (prerelease suffixes such as `-rc1` are stripped before comparison). See [`docs/RELEASING.md`](docs/RELEASING.md) for the full checklist.
 - **Supported artifacts:** `blip-macos-arm64`, `blip-macos-x86_64`, `blip-linux-aarch64`, `blip-linux-x86_64`, plus `SHA256SUMS` and `install.sh`. Windows, 32-bit Linux, `armv7`, and musl-native builds are intentionally unsupported.
 - **Linux glibc floor:** Build Linux binaries with the pinned `python-build-standalone` release in `scripts/build_linux_binary.sh`; do not switch to the official manylinux images, whose CPython is statically linked and unsuitable for PyInstaller.

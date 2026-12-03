@@ -54,12 +54,16 @@ library.
 
 1. Push the repository to GitHub.
 2. Open **Settings → Actions → General** and make sure workflows are enabled.
-3. The Linux ARM64 runner (`ubuntu-22.04-arm`) is free for **public**
-   repositories. If the repository is private, either make it public or replace
-   that matrix entry with a self-hosted or paid ARM runner.
-4. No secrets are needed for Phase 1. The workflow uses the built-in
+3. **The repository must be public.** Release assets and `install.sh` are
+   downloaded without authentication, and `verify-release` /
+   `verify-install-script` use plain `curl`. A private repository makes those
+   downloads return 404 and breaks the one-line installer.
+4. The Linux ARM64 runner (`ubuntu-22.04-arm`) is available for public
+   repositories. On a private repository, replace that matrix entry with a
+   self-hosted or paid ARM runner.
+5. No secrets are needed for Phase 1. The workflow uses the built-in
    `GITHUB_TOKEN`.
-5. Optional: protect the `main` branch and require the `CI` workflow to pass.
+6. Optional: protect the `main` branch and require the `CI` workflow to pass.
 
 ## Release checklist
 
