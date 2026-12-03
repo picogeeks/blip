@@ -34,6 +34,11 @@ done
 
 cd "$(dirname "$0")/.."
 
+# Keep recordings deterministic: never read the developer's ~/.blip/config.json.
+DEMO_CONFIG_DIR="$(mktemp -d)"
+trap 'rm -rf "$DEMO_CONFIG_DIR"' EXIT
+export BLIP_CONFIG="$DEMO_CONFIG_DIR/config.json"
+
 if ! command -v vhs >/dev/null 2>&1; then
     echo "vhs not found on PATH — install it from https://github.com/charmbracelet/vhs" >&2
     exit 1
