@@ -53,6 +53,17 @@ curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh
 >
 > **Not covered:** Windows (no `curses`), 32-bit Linux, and `armv7`. On Alpine/musl or other architectures, install from PyPI or run from source.
 
+### Uninstall
+
+The installer can remove the binary it placed:
+
+```bash
+curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \
+  | bash -s -- --uninstall
+```
+
+Use the same `BLIP_INSTALL_DIR` you installed to if you overrode it. Your saved history at `~/.blip/history.db` is intentionally left in place; run `rm -rf ~/.blip` to remove it too. If you added the install directory to your `PATH`, undo that edit manually.
+
 ### PyPI (planned)
 
 Once published, the pure-Python package will be installable with:
