@@ -213,6 +213,8 @@ if [ "$ACTUAL" != "$EXPECTED" ]; then
     die "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)"
 fi
 
+chmod +x "$TMPDIR/$ASSET"
+
 if [ "$OS_NAME" = "macos" ]; then
     xattr -d com.apple.quarantine "$TMPDIR/$ASSET" 2>/dev/null || true
     if command -v codesign >/dev/null 2>&1; then
@@ -221,8 +223,8 @@ if [ "$OS_NAME" = "macos" ]; then
     fi
 fi
 
-if ! "$TMPDIR/$ASSET" --version >/dev/null 2>&1; then
-    die "downloaded $ASSET failed to run on this system. Install from PyPI instead: pipx install blip-speedtest"
+if ! RUN_ERROR="$("$TMPDIR/$ASSET" --version 2>&1)"; then
+    die "downloaded $ASSET failed to run on this system: ${RUN_ERROR:-unknown error}. Install from PyPI instead: pipx install blip-speedtest"
 fi
 
 mkdir -p "$INSTALL_DIR"

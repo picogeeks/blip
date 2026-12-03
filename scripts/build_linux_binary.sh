@@ -56,6 +56,7 @@ PBS_SUMS_URL="${PBS_BASE}/SHA256SUMS"
 TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/blip-linux-build.XXXXXX")"
 cleanup() {
     rm -rf "$TMPDIR"
+    rm -f "$ROOT/blip.spec"
 }
 trap cleanup EXIT INT TERM
 
@@ -100,12 +101,50 @@ echo "==> Installing PyInstaller ${PYINSTALLER_VERSION}"
 
 echo "==> Building blip"
 rm -rf build dist
-"$PYTHON" -m PyInstaller \
-    --onefile \
-    --clean \
-    --noconfirm \
-    --name blip \
-    blip.py
+cat > blip.spec <<'SPEC'
+# -*- mode: python ; coding: utf-8 -*-
+
+a = Analysis(
+    ['blip.py'],
+    pathex=[],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+# Do not bundle the build host's libgcc_s.so.1. It is a system library, and the
+# Ubuntu build host's copy can require a newer glibc than the target floor.
+a.binaries = [b for b in a.binaries if not b[0].endswith('libgcc_s.so.1')]
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name='blip',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=True,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+SPEC
+"$PYTHON" -m PyInstaller --clean --noconfirm blip.spec
+rm -f blip.spec
 
 ASSET="dist/blip-linux-${ARCH}"
 mv dist/blip "$ASSET"
