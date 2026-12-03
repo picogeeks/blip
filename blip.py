@@ -2508,6 +2508,191 @@ def run_cli_check_update(as_json: bool, no_color: bool) -> int:
     return 0
 
 
+def _doctor_python() -> tuple[str, str]:
+    version = platform.python_version()
+    if sys.version_info < (3, 10):
+        return "fail", f"{version} (requires Python 3.10+)"
+    return "ok", version
+
+
+def _doctor_platform() -> tuple[str, str]:
+    kind = "frozen binary" if getattr(sys, "frozen", False) else "source / pip"
+    return "ok", f"{platform.system()} {platform.machine()} ({kind})"
+
+
+def _doctor_terminal() -> tuple[str, str]:
+    term = os.environ.get("TERM", "")
+    tty = sys.stdout.isatty()
+    detail = f"TERM={term or 'unset'}, stdout={'tty' if tty else 'not a tty'}"
+    if not tty:
+        return "warn", detail + " (the TUI needs a TTY)"
+    try:
+        curses.setupterm()
+    except curses.error as exc:
+        return "warn", detail + f", terminfo error: {exc}"
+    return "ok", detail
+
+
+def _doctor_unicode() -> tuple[str, str]:
+    encoding = getattr(sys.stdout, "encoding", None) or "unknown"
+    if USE_UNICODE and encoding.lower() not in ("utf-8", "utf8"):
+        return "warn", f"Unicode enabled but stdout encoding is {encoding}"
+    return "ok", f"{'Unicode' if USE_UNICODE else 'ASCII'} (stdout encoding {encoding})"
+
+
+def _doctor_tls() -> tuple[str, str]:
+    try:
+        count = len(_create_ssl_context().get_ca_certs())
+    except Exception as exc:
+        return "fail", f"could not build TLS context: {exc}"
+    if count == 0:
+        return "fail", "no CA certificates loaded"
+    return "ok", f"{count} CA certificates"
+
+
+def _doctor_dns(host: str, timeout: float = 5.0) -> tuple[str, str]:
+    result: list[tuple[bool, str]] = []
+
+    def probe() -> None:
+        try:
+            infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            result.append((bool(infos), "resolved" if infos else "no addresses"))
+        except OSError as exc:
+            result.append((False, str(exc)))
+
+    thread = threading.Thread(target=probe, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if not result:
+        return "fail", f"{host}: timed out after {timeout:.0f}s"
+    ok, detail = result[0]
+    return ("ok" if ok else "fail"), f"{host}: {detail}"
+
+
+def _doctor_endpoint(timeout: float = 5.0) -> tuple[str, str]:
+    conn = None
+    try:
+        conn = http.client.HTTPSConnection(
+            "speed.cloudflare.com", timeout=timeout, context=_create_ssl_context()
+        )
+        started = time.perf_counter()
+        conn.request("GET", "/__down?bytes=0", headers=BROWSER_HEADERS)
+        resp = conn.getresponse()
+        resp.read()
+        elapsed = (time.perf_counter() - started) * 1000
+        if resp.status == 200:
+            return "ok", f"speed.cloudflare.com: HTTP 200 in {elapsed:.0f} ms"
+        if resp.status == 403:
+            return "warn", "speed.cloudflare.com: HTTP 403 (WAF; fallback will be used)"
+        return "fail", f"speed.cloudflare.com: HTTP {resp.status}"
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return "fail", f"speed.cloudflare.com: {exc}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _doctor_database(db_path: Path) -> tuple[str, str]:
+    if not db_path.exists():
+        parent = db_path.parent
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            probe = parent / ".blip-write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            return "fail", f"cannot write {parent}: {exc}"
+        return "ok", f"{db_path} not created yet (will be created on first save)"
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            count = conn.execute("SELECT COUNT(*) FROM results").fetchone()[0]
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        return "fail", f"{db_path}: {exc}"
+    if integrity != "ok":
+        return "fail", f"{db_path}: integrity check returned {integrity!r}"
+    return "ok", f"{db_path} ({count} run{'s' if count != 1 else ''}, integrity ok)"
+
+
+def _doctor_config(config: dict, issues: list[str]) -> tuple[str, str]:
+    path = config_path()
+    if issues:
+        return "warn", f"{path}: " + "; ".join(issues)
+    if not path.exists():
+        return "ok", f"{path} not found (using defaults)"
+    return "ok", f"{path} ({len(config)} override{'s' if len(config) != 1 else ''})"
+
+
+def _doctor_update_cache(path: Path = UPDATE_CACHE_PATH) -> tuple[str, str]:
+    cached = _read_update_cache(path)
+    if not cached:
+        return "ok", "not checked yet"
+    age_hours = max(0, int(time.time()) - int(cached["checked_at"])) // 3600
+    return "ok", f"latest {cached['latest']} (checked {age_hours}h ago)"
+
+
+def run_doctor(
+    as_json: bool,
+    no_color: bool,
+    db_path: Path,
+    config: dict,
+    config_issues: list[str],
+    offline: bool = False,
+) -> int:
+    """Print environment and connectivity diagnostics. Never fetches PII."""
+    checks: list[tuple[str, str, str]] = []
+    checks.append(("Python",) + _doctor_python())
+    checks.append(("Platform",) + _doctor_platform())
+    checks.append(("Channel",) + ("ok", detect_install_channel()))
+    checks.append(("Terminal",) + _doctor_terminal())
+    checks.append(("Unicode",) + _doctor_unicode())
+    checks.append(("TLS roots",) + _doctor_tls())
+    if offline:
+        checks.append(("DNS", "skip", "offline"))
+        checks.append(("Endpoint", "skip", "offline"))
+    else:
+        checks.append(("DNS",) + _doctor_dns("speed.cloudflare.com"))
+        checks.append(("Endpoint",) + _doctor_endpoint())
+    checks.append(("SQLite",) + _doctor_database(db_path))
+    checks.append(("Config",) + _doctor_config(config, config_issues))
+    checks.append(("Update cache",) + _doctor_update_cache())
+
+    passed = all(status != "fail" for _, status, _ in checks)
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": passed,
+                    "checks": [
+                        {"name": name, "status": status, "detail": detail}
+                        for name, status, detail in checks
+                    ],
+                    "config_issues": config_issues,
+                },
+                indent=2,
+            )
+        )
+        return 0 if passed else 1
+
+    is_tty = sys.stdout.isatty()
+    out = CliPrinter(use_color=is_tty and not no_color and not os.environ.get("NO_COLOR"), is_tty=is_tty)
+    labels = {"ok": "[ ok ]", "warn": "[warn]", "fail": "[fail]", "skip": "[skip]"}
+    colors = {"ok": "down", "warn": "warn", "fail": "warn", "skip": "muted"}
+    print(out.style(f"blip v{VERSION} doctor", "white", "bold"))
+    for name, status, detail in checks:
+        label = out.style(labels[status], colors[status], "bold" if status != "skip" else "")
+        print(f"  {label} {out.style(f'{name:<12}', 'white')} {out.style(detail, 'muted')}")
+    print()
+    if passed:
+        print(out.style("All checks passed.", "down", "bold"))
+    else:
+        print(out.style("Some checks failed — see [fail] above.", "warn", "bold"))
+    return 0 if passed else 1
+
+
 def run_cli_history(
     limit: int,
     privacy: bool,
@@ -2669,6 +2854,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "  blip --history              Show recent 20 runs from history.db\n"
             "  blip --history 0 --json     Dump all saved runs as JSON\n"
             "  blip --check-update         Check GitHub Releases for a newer version\n"
+            "  blip --doctor               Diagnose the environment and connectivity\n"
         ),
     )
     parser.add_argument(
@@ -2681,6 +2867,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--check-update",
         action="store_true",
         help="Check GitHub Releases for a newer version and exit",
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Diagnose Python, terminal, TLS, DNS, endpoint, SQLite, and config; exit",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip network checks in --doctor",
     )
     parser.add_argument(
         "--no-update-check",
@@ -2789,6 +2985,18 @@ def main() -> None:
 
     size_map = {25: 0, 50: 1, 100: 2}
     preset_idx = size_map[size]
+
+    if args.doctor:
+        raise SystemExit(
+            run_doctor(
+                as_json=args.json,
+                no_color=no_color,
+                db_path=db_path,
+                config=config,
+                config_issues=config_issues,
+                offline=args.offline,
+            )
+        )
 
     if args.check_update:
         raise SystemExit(run_cli_check_update(as_json=args.json, no_color=no_color))

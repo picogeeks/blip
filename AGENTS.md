@@ -137,6 +137,17 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - Tests must never read the live config; pass an explicit path or set
   `BLIP_CONFIG` to a temp file.
 
+### Diagnostics (`--doctor`)
+- `run_doctor()` prints `[ ok ]` / `[warn]` / `[fail]` / `[skip]` checks (or a
+  JSON `{"ok", "checks", "config_issues"}` object) and exits `1` if any check
+  fails.
+- Checks cover Python, platform/install channel, TTY + terminfo, Unicode mode,
+  TLS roots, DNS, the speed-test endpoint, SQLite integrity, config issues, and
+  the update cache. `--offline` skips DNS and endpoint probes.
+- Doctor must never fetch ISP or public-IP metadata. Keep it a connectivity and
+  runtime check, not a speed test.
+- Tests must use `--offline` or temp paths; no network.
+
 ---
 
 ## 5. Privacy Mode & Keybindings

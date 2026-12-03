@@ -49,7 +49,15 @@ class CliTest(unittest.TestCase):
     def test_help_lists_new_flags(self) -> None:
         result = run_cli("--help")
         self.assertEqual(result.returncode, 0)
-        for flag in ("--check-update", "--no-update-check", "--no-privacy", "--unicode", "--no-unicode"):
+        for flag in (
+            "--check-update",
+            "--no-update-check",
+            "--doctor",
+            "--offline",
+            "--no-privacy",
+            "--unicode",
+            "--no-unicode",
+        ):
             self.assertIn(flag, result.stdout)
 
     def test_empty_history_json(self) -> None:
@@ -121,6 +129,22 @@ class CliTest(unittest.TestCase):
             result = run_cli("--history", "1", "--json", env={"BLIP_CONFIG": str(config)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["db_path"], str(db))
+
+    def test_doctor_offline_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_cli(
+                "--doctor",
+                "--offline",
+                "--json",
+                "--db",
+                str(Path(tmp) / "h.db"),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        statuses = {check["name"]: check["status"] for check in payload["checks"]}
+        self.assertEqual(statuses["DNS"], "skip")
+        self.assertEqual(statuses["Endpoint"], "skip")
 
     def test_invalid_config_warns_on_stderr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

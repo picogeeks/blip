@@ -42,6 +42,7 @@ made with ♥ by picogeeks.com
 - [Reference](#reference)
   - [TUI keybindings](#tui-keybindings)
   - [CLI flags](#cli-flags)
+  - [Diagnostics](#diagnostics)
   - [Payload presets](#payload-presets)
 - [Privacy Mode](#privacy-mode)
 - [Data and storage](#data-and-storage)
@@ -94,6 +95,7 @@ The installer verifies the download, installs to `~/.local/bin`, and prints the 
 - **Automation friendly.** Headless `--run` and `--history` modes emit themed logs or structured JSON, with `--no-save` for throwaway checks.
 - **Update aware.** Checks GitHub Releases in the background and shows the upgrade command for your install method (`--check-update`; opt out with `BLIP_NO_UPDATE_CHECK`).
 - **Terminal friendly.** ASCII fallback for limited terminals, `~/.blip/config.json` defaults, and cancellable tests (`Esc` in the TUI, Ctrl-C in `--run`).
+- **Self-diagnosing.** `blip --doctor` checks the runtime, terminal, TLS roots, DNS, endpoint, SQLite, and config without running a speed test.
 
 ---
 
@@ -314,6 +316,8 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | `-v`, `--version` | — | Show `blip` version and exit |
 | `--check-update` | `False` | Check GitHub Releases for a newer version and exit |
 | `--no-update-check` | `False` | Skip the passive update notice for this run |
+| `--doctor` | `False` | Diagnose Python, terminal, TLS, DNS, endpoint, SQLite, and config; exit |
+| `--offline` | `False` | Skip network checks in `--doctor` |
 | `--run`, `--cli` | `False` | Run a speed test in non-TUI CLI mode and print logs to `stdout` |
 | `--history [N]` | `20` | Print saved test history from SQLite to `stdout` (`0` for all runs) |
 | `-s`, `--size {25,50,100}` | `25` | Download payload preset in MB (`25`, `50`, or `100`) |
@@ -324,6 +328,19 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | `--json` | `False` | Output the CLI test result as JSON (implies `--run`) |
 | `--no-color` / `--color` | auto | Force ANSI colors off or on |
 | `--no-unicode` / `--unicode` | auto | Force ASCII or Unicode boxes, bars, and glyphs |
+
+### Diagnostics
+
+```bash
+blip --doctor            # human-readable checks
+blip --doctor --json     # machine-readable
+blip --doctor --offline  # skip DNS and endpoint probes
+```
+
+`--doctor` checks the Python version, platform/install channel, TTY and
+terminfo, Unicode mode, TLS roots, DNS, the speed-test endpoint, SQLite
+integrity, config issues, and the update cache. It never fetches ISP or IP
+metadata, and exits non-zero if a check fails.
 
 ### Payload presets
 
@@ -382,6 +399,8 @@ Optional defaults live in `~/.blip/config.json` (override the path with `BLIP_CO
 ---
 
 ## Troubleshooting
+
+Start with `blip --doctor`; it checks the runtime, TLS roots, DNS, endpoint reachability, SQLite integrity, and config before you dig further.
 
 | Symptom | Fix |
 | :--- | :--- |
