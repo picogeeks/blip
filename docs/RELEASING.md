@@ -170,14 +170,12 @@ versa.
 - Downloads the public assets from the release.
 - Verifies checksums.
 - Runs the binaries on their native runners.
+- Runs the published `install.sh` on each native runner and checks the
+  installed binary.
 - Tests the Linux x86_64 binary inside Ubuntu 20.04 and Rocky Linux 9
   containers as an older-glibc smoke test. The 2.17 floor itself comes from the
   pinned python-build-standalone toolchain.
 - Tests the Linux aarch64 binary inside an ARM64 Ubuntu 20.04 container.
-
-`verify-install-script`
-- Runs the published `install.sh` on Ubuntu, macOS arm64, and macOS Intel.
-- Confirms the installed binary runs.
 
 ## Where to change things
 
