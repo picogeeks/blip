@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import signal
 import socket
 import sqlite3
 import ssl
@@ -20,19 +21,112 @@ from pathlib import Path
 VERSION = "0.3.0"
 DB_PATH = Path.home() / ".blip" / "history.db"
 
-LOGO_DOTS = ("·", "▪", "■", "▪")
-PULSE_BARS = (
+UNICODE_LOGO_DOTS = ("·", "▪", "■", "▪")
+ASCII_LOGO_DOTS = ("*", "o", "O", "o")
+UNICODE_PULSE_BARS = (
     ("  ▁", " ▃▅", "▂▆█"),
     (" ▁ ", "▃▅▂", "▆█▄"),
     ("▁  ", "▅▂▄", "█▄▆"),
     (" ▁ ", "▂▄▆", "▄▆█"),
 )
+ASCII_PULSE_BARS = (
+    ("  #", " ##", "###"),
+    (" # ", "## ", "###"),
+    ("#  ", "# #", "###"),
+    (" # ", " ##", "###"),
+)
 H_EIGHTHS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
-SPARK_BARS = ("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
+UNICODE_SPARK_BARS = ("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
+ASCII_SPARK_BARS = (".", ":", "-", "=", "+", "*", "#", "@")
+
+USE_UNICODE = True
+LOGO_DOTS = UNICODE_LOGO_DOTS
+PULSE_BARS = UNICODE_PULSE_BARS
+SPARK_BARS = UNICODE_SPARK_BARS
+
+_ASCII_TRANSLATION = str.maketrans(
+    {
+        "╭": "+",
+        "╮": "+",
+        "╰": "+",
+        "╯": "+",
+        "─": "-",
+        "│": "|",
+        "╔": "+",
+        "╗": "+",
+        "╚": "+",
+        "╝": "+",
+        "║": "|",
+        "═": "=",
+        "•": "|",
+        "·": ".",
+        "▪": "o",
+        "■": "O",
+        "█": "#",
+        "░": "-",
+        "▏": "#",
+        "▎": "#",
+        "▍": "#",
+        "▌": "#",
+        "▋": "#",
+        "▊": "#",
+        "▉": "#",
+        "▁": ".",
+        "▂": ":",
+        "▃": "-",
+        "▄": "=",
+        "▅": "+",
+        "▆": "*",
+        "▇": "#",
+        "↑": "^",
+        "↓": "v",
+        "←": "<",
+        "→": ">",
+        "▲": "^",
+        "●": "*",
+        "◉": "o",
+        "▸": ">",
+        "—": "-",
+        "✖": "x",
+        "♥": "<3",
+        "🔒": "[LOCK]",
+    }
+)
+
+_ASCII_GLYPHS = {"heart": "<3", "lock": "[LOCK]"}
+_UNICODE_GLYPHS = {"heart": "♥", "lock": "🔒"}
+
+
+def set_unicode(enabled: bool) -> None:
+    """Enable or disable Unicode box-drawing, bars, and decorative glyphs."""
+    global USE_UNICODE, LOGO_DOTS, PULSE_BARS, SPARK_BARS
+    USE_UNICODE = bool(enabled)
+    LOGO_DOTS = UNICODE_LOGO_DOTS if USE_UNICODE else ASCII_LOGO_DOTS
+    PULSE_BARS = UNICODE_PULSE_BARS if USE_UNICODE else ASCII_PULSE_BARS
+    SPARK_BARS = UNICODE_SPARK_BARS if USE_UNICODE else ASCII_SPARK_BARS
+
+
+def to_ascii(text: object) -> str:
+    """Translate decorative Unicode glyphs to ASCII when Unicode mode is off."""
+    value = str(text)
+    return value if USE_UNICODE else value.translate(_ASCII_TRANSLATION)
+
+
+def g(name: str) -> str:
+    """Return a display glyph whose width matters for layout."""
+    return (_UNICODE_GLYPHS if USE_UNICODE else _ASCII_GLYPHS)[name]
 
 
 def build_logo_lines(dot: str = "●") -> tuple[str, ...]:
-    """Returns the 5-line ANSI Shadow wordmark with the given status dot."""
+    """Returns the 5-line wordmark with the given status dot."""
+    if not USE_UNICODE:
+        return (
+            f" _     _ _      {to_ascii(dot)}",
+            "| |__ | (_)_ __   ",
+            "| '_ \\| | | '_ \\  ",
+            "| |_) | | | |_) | ",
+            "|_.__/|_|_| .__/  ",
+        )
     return (
         f"██╗     ██╗ {dot}        ",
         "██║     ██║██╗██████╗ ",
@@ -197,8 +291,11 @@ def format_edge_node(colo_raw: object, privacy: bool = False) -> str:
 
 
 def render_thick_bar(width: int, progress: float) -> str:
-    """Renders a sub-character precision horizontal progress bar using eighth-blocks."""
+    """Renders a horizontal progress bar (eighth-blocks or ASCII fallback)."""
     clamped = max(0.0, min(1.0, progress))
+    if not USE_UNICODE:
+        filled = min(width, max(0, int(round(width * clamped))))
+        return "#" * filled + "-" * (width - filled)
     total_eighths = int(round(width * 8 * clamped))
     full_cells = total_eighths // 8
     rem_eighths = total_eighths % 8
@@ -618,6 +715,90 @@ def update_badge_text(info: dict | None) -> str:
     return ""
 
 
+CONFIG_PATH = Path.home() / ".blip" / "config.json"
+CONFIG_ENV = "BLIP_CONFIG"
+CONFIG_KEYS = ("size", "privacy", "color", "unicode", "db", "update_interval")
+
+
+def config_path() -> Path:
+    """Return the config location, honoring BLIP_CONFIG."""
+    raw = os.environ.get(CONFIG_ENV, "").strip()
+    return Path(raw).expanduser() if raw else CONFIG_PATH
+
+
+def load_config(path: Path | None = None) -> tuple[dict, list[str]]:
+    """Load and validate ~/.blip/config.json.
+
+    Returns (settings, issues). A missing file is fine. Unknown or invalid
+    keys are reported and skipped so a bad config never prevents blip from
+    running; --doctor surfaces the same issues.
+    """
+    target = path or config_path()
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, []
+    except OSError as exc:
+        return {}, [f"could not read {target}: {exc}"]
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return {}, [f"{target} is not valid JSON: {exc}"]
+    if not isinstance(data, dict):
+        return {}, [f"{target} must contain a JSON object"]
+
+    settings: dict = {}
+    issues: list[str] = []
+    for key, value in data.items():
+        if key not in CONFIG_KEYS:
+            issues.append(f"unknown key {key!r}")
+            continue
+        if key == "size":
+            if isinstance(value, int) and value in (25, 50, 100):
+                settings[key] = value
+            else:
+                issues.append("size must be 25, 50, or 100")
+        elif key in ("privacy", "color", "unicode"):
+            if isinstance(value, bool):
+                settings[key] = value
+            else:
+                issues.append(f"{key} must be true or false")
+        elif key == "db":
+            if isinstance(value, str) and value.strip():
+                settings[key] = value.strip()
+            else:
+                issues.append("db must be a non-empty path string")
+        elif key == "update_interval":
+            if isinstance(value, int) and value >= 0:
+                settings[key] = value
+            elif isinstance(value, str) and re.fullmatch(r"\d+\s*[smhd]?", value.strip().lower()):
+                settings[key] = value.strip().lower()
+            else:
+                issues.append("update_interval must be seconds or 30s/15m/24h/7d")
+    return settings, issues
+
+
+def resolve_settings(args: argparse.Namespace, config: dict) -> dict:
+    """Resolve CLI > environment > config > built-in defaults."""
+    if args.unicode is not None:
+        use_unicode = args.unicode
+    elif os.environ.get("BLIP_NO_UNICODE", "").strip().lower() in ("1", "true", "yes", "on"):
+        use_unicode = False
+    else:
+        use_unicode = config.get("unicode", True)
+    return {
+        "size": args.size if args.size is not None else config.get("size", 25),
+        "db": args.db if args.db is not None else Path(config.get("db", str(DB_PATH))).expanduser(),
+        "privacy": args.privacy if args.privacy is not None else config.get("privacy", False),
+        "no_color": args.no_color if args.no_color is not None else not config.get("color", True),
+        "unicode": use_unicode,
+    }
+
+
+class TestCancelled(Exception):
+    """Raised inside a worker when the user cancels a running test."""
+
+
 class SpeedTestRunner:
     """Headless network metadata & speed test engine shared by TUI and CLI modes."""
 
@@ -644,6 +825,11 @@ class SpeedTestRunner:
         self.lan_ip = "..."
 
         self.state_lock = threading.Lock()
+        self.cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Request cancellation of the active test."""
+        self.cancel_event.set()
 
     def _classify_physical_iface(self, iface: str, sys_name: str) -> tuple[str, str]:
         low = iface.lower()
@@ -909,6 +1095,8 @@ class SpeedTestRunner:
 
             received = 0
             while chunk := resp.read(65536):
+                if self.cancel_event.is_set():
+                    raise TestCancelled
                 received += len(chunk)
                 elapsed = max(time.perf_counter() - t0, 0.001)
                 live_mbps = (received * 8) / (elapsed * 1_000_000)
@@ -921,6 +1109,8 @@ class SpeedTestRunner:
             actual_down_mb = received / 1_000_000
 
             # Upload Phase
+            if self.cancel_event.is_set():
+                raise TestCancelled
             up_mb_target = up_bytes / 1_000_000
             with self.state_lock:
                 self.phase = "upload"
@@ -937,6 +1127,8 @@ class SpeedTestRunner:
             conn.endheaders()
 
             while sent < up_bytes:
+                if self.cancel_event.is_set():
+                    raise TestCancelled
                 to_send = min(len(chunk_data), up_bytes - sent)
                 conn.send(chunk_data[:to_send])
                 sent += to_send
@@ -1001,6 +1193,8 @@ class SpeedTestRunner:
             resp = conn.getresponse()
             received = 0
             while chunk := resp.read(65536):
+                if self.cancel_event.is_set():
+                    raise TestCancelled
                 received += len(chunk)
                 elapsed = max(time.perf_counter() - t0, 0.001)
                 live_mbps = (received * 8) / (elapsed * 1_000_000)
@@ -1013,6 +1207,8 @@ class SpeedTestRunner:
             actual_down_mb = received / 1_000_000
 
             target_up = min(up_bytes, 15_000_000)
+            if self.cancel_event.is_set():
+                raise TestCancelled
             with self.state_lock:
                 self.phase = "upload"
                 self.status = f"Using fallback server — Testing upload ({target_up / 1_000_000:.0f} MB)..."
@@ -1026,6 +1222,8 @@ class SpeedTestRunner:
             up_conn.putheader("Content-Length", str(target_up))
             up_conn.endheaders()
             while sent < target_up:
+                if self.cancel_event.is_set():
+                    raise TestCancelled
                 to_send = min(len(chunk_data), target_up - sent)
                 up_conn.send(chunk_data[:to_send])
                 sent += to_send
@@ -1134,6 +1332,7 @@ class BlipTUI(SpeedTestRunner):
             self.detail_modal_open = False
 
     def run_speed_test_worker(self) -> None:
+        self.cancel_event.clear()
         try:
             with self.state_lock:
                 _, down_bytes, up_bytes = SIZE_PRESETS[self.size_preset_idx]
@@ -1174,6 +1373,14 @@ class BlipTUI(SpeedTestRunner):
                 self.reload_history()
                 self.selected_idx = 0
                 self.scroll_offset = 0
+        except TestCancelled:
+            with self.state_lock:
+                self.phase = "idle"
+                self.status = "Test cancelled"
+                self.progress = 0.0
+                self.ping_val = "--"
+                self.down_val = "--"
+                self.up_val = "--"
         except Exception as exc:
             with self.state_lock:
                 self.phase = "error"
@@ -1185,13 +1392,14 @@ class BlipTUI(SpeedTestRunner):
 
     def put(self, y: int, x: int, text: str, attr: int = 0, max_w: int | None = None) -> None:
         max_y, max_x = self.stdscr.getmaxyx()
+        text = to_ascii(text)
         if 0 <= y < max_y and 0 <= x < max_x:
             limit = max_x - x - 1
             if max_w is not None:
                 limit = min(limit, max_w)
             if limit > 0:
                 try:
-                    self.stdscr.addstr(y, x, str(text)[:limit], attr)
+                    self.stdscr.addstr(y, x, text[:limit], attr)
                 except curses.error:
                     pass
 
@@ -1522,10 +1730,13 @@ class BlipTUI(SpeedTestRunner):
             self.put(1 + i, margin, line, active_attr)
 
         # Signature directly beneath the logo on row 6
+        heart = g("heart")
+        by_x = margin + len("made with ") + len(heart)
+        site_x = by_x + len(" by ")
         self.put(6, margin, "made with ", curses.color_pair(self.C_MUTED))
-        self.put(6, margin + 10, "♥", curses.color_pair(self.C_WARN) | curses.A_BOLD)
-        self.put(6, margin + 11, " by ", curses.color_pair(self.C_MUTED))
-        self.put(6, margin + 15, "picogeeks.com", curses.color_pair(self.C_ACCENT))
+        self.put(6, margin + len("made with "), heart, curses.color_pair(self.C_WARN) | curses.A_BOLD)
+        self.put(6, by_x, " by ", curses.color_pair(self.C_MUTED))
+        self.put(6, site_x, "picogeeks.com", curses.color_pair(self.C_ACCENT))
 
         badge = update_badge_text(update_info)
         if badge:
@@ -1549,7 +1760,7 @@ class BlipTUI(SpeedTestRunner):
 
         version_txt = f"v{VERSION}"
         if privacy:
-            privacy_banner = "🔒 PRIVACY MODE ACTIVE"
+            privacy_banner = f"{g('lock')} PRIVACY MODE ACTIVE"
             self.put(1, meta_x, privacy_banner, curses.color_pair(self.C_WARN) | curses.A_BOLD, meta_max_w)
             ver_offset = len(privacy_banner) + 2
             rem_meta_w = meta_max_w - ver_offset - 1
@@ -1660,10 +1871,13 @@ class BlipTUI(SpeedTestRunner):
 
         status_y = 17 + thick_rows
         dot_char = "◉" if is_testing else "●"
+        status_text = f"{dot_char} {status}"
+        if is_testing:
+            status_text += "  ·  [Esc] cancel"
         self.put(
             status_y,
             margin,
-            f"{dot_char} {status}",
+            status_text,
             curses.color_pair(bar_color) | (curses.A_BOLD if is_testing else 0),
             inner_w,
         )
@@ -1850,6 +2064,13 @@ class BlipTUI(SpeedTestRunner):
                         self.privacy_mode = not self.privacy_mode
                 continue
 
+            if key == 27:
+                with self.state_lock:
+                    if self.is_testing:
+                        self.cancel()
+                        self.status = "Cancelling test..."
+                continue
+
             if key in (ord("q"), ord("Q")):
                 break
             elif key in (ord("p"), ord("P")):
@@ -1914,6 +2135,7 @@ class CliPrinter:
         self._has_inline = False
 
     def style(self, text: str, *tokens: str) -> str:
+        text = to_ascii(text)
         if not self.use_color or not tokens:
             return text
         prefix = "".join(self.CODES.get(t, "") for t in tokens)
@@ -2000,7 +2222,7 @@ def run_cli_test(
         dot = out.style("●", "accent", "bold")
         title = out.style(f"blip v{VERSION}", "white", "bold")
         sub = out.style("terminal bandwidth & latency monitor", "muted")
-        print(f"{dot} {title} — {sub}", flush=True)
+        print(to_ascii(f"{dot} {title} — {sub}"), flush=True)
         if privacy:
             print(out.style("🔒 PRIVACY MODE ACTIVE (PII redacted)", "warn", "bold"), flush=True)
         print(
@@ -2056,38 +2278,63 @@ def run_cli_test(
         finally:
             done_event.set()
 
+    runner.cancel_event.clear()
     threading.Thread(target=_worker, daemon=True).start()
+
+    previous_sigint = None
+    try:
+        previous_sigint = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, lambda *_: runner.cancel())
+    except (ValueError, OSError):
+        previous_sigint = None
 
     last_phase = ""
     phase_colors = {"ping": "warn", "download": "down", "upload": "up"}
-    while not done_event.wait(0.08):
-        with runner.state_lock:
-            phase = runner.phase
-            status = runner.status
-            progress = runner.progress
-            ping_v, down_v, up_v = runner.ping_val, runner.down_val, runner.up_val
+    try:
+        while not done_event.wait(0.08):
+            if runner.cancel_event.is_set():
+                break
+            with runner.state_lock:
+                phase = runner.phase
+                status = runner.status
+                progress = runner.progress
+                ping_v, down_v, up_v = runner.ping_val, runner.down_val, runner.up_val
 
-        if not as_json:
-            if phase != last_phase and phase in phase_colors:
-                if last_phase == "ping" and ping_v not in ("--", "..."):
-                    out.log(f"{out.style('Latency  :', 'muted')} {out.style(f'{ping_v} ms', 'warn', 'bold')}")
-                elif last_phase == "download" and down_v not in ("--", "..."):
-                    out.log(f"{out.style('Download :', 'muted')} {out.style(f'{down_v} Mbps', 'down', 'bold')}")
-                out.log(out.style(f"▸ {status}", phase_colors[phase], "bold"))
-                last_phase = phase
+            if not as_json:
+                if phase != last_phase and phase in phase_colors:
+                    if last_phase == "ping" and ping_v not in ("--", "..."):
+                        out.log(f"{out.style('Latency  :', 'muted')} {out.style(f'{ping_v} ms', 'warn', 'bold')}")
+                    elif last_phase == "download" and down_v not in ("--", "..."):
+                        out.log(f"{out.style('Download :', 'muted')} {out.style(f'{down_v} Mbps', 'down', 'bold')}")
+                    out.log(out.style(f"▸ {status}", phase_colors[phase], "bold"))
+                    last_phase = phase
 
-            if is_tty and phase in phase_colors:
-                col = phase_colors[phase]
-                bar = render_thick_bar(24, progress)
-                pct = f"{int(progress * 100):>3}%"
-                live_metric = ""
-                if phase == "download" and down_v not in ("--", "..."):
-                    live_metric = f"  {down_v} Mbps"
-                elif phase == "upload" and up_v not in ("--", "..."):
-                    live_metric = f"  {up_v} Mbps"
-                out.inline(f"           {out.style(bar, col)} {out.style(pct, col, 'bold')}{out.style(live_metric, col)}")
+                if is_tty and phase in phase_colors:
+                    col = phase_colors[phase]
+                    bar = render_thick_bar(24, progress)
+                    pct = f"{int(progress * 100):>3}%"
+                    live_metric = ""
+                    if phase == "download" and down_v not in ("--", "..."):
+                        live_metric = f"  {down_v} Mbps"
+                    elif phase == "upload" and up_v not in ("--", "..."):
+                        live_metric = f"  {up_v} Mbps"
+                    out.inline(
+                        f"           {out.style(bar, col)} {out.style(pct, col, 'bold')}{out.style(live_metric, col)}"
+                    )
+    finally:
+        if previous_sigint is not None:
+            try:
+                signal.signal(signal.SIGINT, previous_sigint)
+            except (ValueError, OSError):
+                pass
+        out.clear_inline()
 
-    out.clear_inline()
+    if runner.cancel_event.is_set():
+        if as_json:
+            print(json.dumps({"ok": False, "error": "cancelled"}, indent=2))
+        else:
+            print(f"{out.ts()} {out.style('Test cancelled — nothing saved', 'warn', 'bold')}", file=sys.stderr)
+        return 130
 
     if error_holder:
         err_msg = str(error_holder[0])
@@ -2209,7 +2456,9 @@ def _print_update_hint() -> None:
     if info.get("update_available") and info.get("latest"):
         channel = detect_install_channel()
         print(
-            f"↑ {info['latest']} is available (installed v{VERSION}) — upgrade: {upgrade_command(channel)}",
+            to_ascii(
+                f"↑ {info['latest']} is available (installed v{VERSION}) — upgrade: {upgrade_command(channel)}"
+            ),
             file=sys.stderr,
         )
 
@@ -2336,7 +2585,7 @@ def run_cli_history(
     dot = out.style("●", "accent", "bold")
     title = out.style(f"blip v{VERSION}", "white", "bold")
     sub = out.style("test history", "muted")
-    print(f"{dot} {title} — {sub}", flush=True)
+    print(to_ascii(f"{dot} {title} — {sub}"), flush=True)
     if privacy:
         print(out.style("🔒 PRIVACY MODE ACTIVE (PII redacted)", "warn", "bold"), flush=True)
 
@@ -2458,14 +2707,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--size",
         type=int,
         choices=[25, 50, 100],
-        default=25,
+        default=None,
         help="Download payload size preset in MB: 25 (default), 50, or 100",
     )
     parser.add_argument(
         "-p",
         "--privacy",
         action="store_true",
+        default=None,
         help="Enable Privacy Mode (redact ISP, location, IPs, interface device, VPN, edge)",
+    )
+    parser.add_argument(
+        "--no-privacy",
+        action="store_false",
+        dest="privacy",
+        default=None,
+        help="Disable Privacy Mode even when the config file enables it",
     )
     parser.add_argument(
         "--no-save",
@@ -2475,7 +2732,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--db",
         type=Path,
-        default=DB_PATH,
+        default=None,
         help=f"Path to SQLite history database (default: {DB_PATH})",
     )
     parser.add_argument(
@@ -2486,27 +2743,64 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-color",
         action="store_true",
+        dest="no_color",
+        default=None,
         help="Disable ANSI colors in CLI mode",
+    )
+    parser.add_argument(
+        "--color",
+        action="store_false",
+        dest="no_color",
+        default=None,
+        help="Force ANSI colors even when the config file disables them",
+    )
+    parser.add_argument(
+        "--unicode",
+        action="store_true",
+        dest="unicode",
+        default=None,
+        help="Force Unicode box-drawing and glyphs",
+    )
+    parser.add_argument(
+        "--no-unicode",
+        action="store_false",
+        dest="unicode",
+        default=None,
+        help="Use ASCII-only boxes, bars, and glyphs (BLIP_NO_UNICODE also works)",
     )
     return parser
 
 
 def main() -> None:
     args = build_arg_parser().parse_args()
+
+    config, config_issues = load_config()
+    for issue in config_issues:
+        print(f"blip: config: {issue}", file=sys.stderr)
+    if "update_interval" in config and UPDATE_INTERVAL_ENV not in os.environ:
+        os.environ[UPDATE_INTERVAL_ENV] = str(config["update_interval"])
+
+    settings = resolve_settings(args, config)
+    size = settings["size"]
+    db_path = settings["db"]
+    privacy = settings["privacy"]
+    no_color = settings["no_color"]
+    set_unicode(settings["unicode"])
+
     size_map = {25: 0, 50: 1, 100: 2}
-    preset_idx = size_map[args.size]
+    preset_idx = size_map[size]
 
     if args.check_update:
-        raise SystemExit(run_cli_check_update(as_json=args.json, no_color=args.no_color))
+        raise SystemExit(run_cli_check_update(as_json=args.json, no_color=no_color))
 
     if args.history is not None:
         raise SystemExit(
             run_cli_history(
                 limit=args.history,
-                privacy=args.privacy,
-                db_path=args.db,
+                privacy=privacy,
+                db_path=db_path,
                 as_json=args.json,
-                no_color=args.no_color,
+                no_color=no_color,
             )
         )
 
@@ -2514,11 +2808,11 @@ def main() -> None:
         raise SystemExit(
             run_cli_test(
                 size_preset_idx=preset_idx,
-                privacy=args.privacy,
+                privacy=privacy,
                 save_history=not args.no_save,
-                db_path=args.db,
+                db_path=db_path,
                 as_json=args.json,
-                no_color=args.no_color,
+                no_color=no_color,
                 check_updates=not args.no_update_check,
             )
         )
@@ -2528,8 +2822,8 @@ def main() -> None:
         lambda stdscr: BlipTUI(
             stdscr,
             size_preset_idx=preset_idx,
-            privacy_mode=args.privacy,
-            db_path=args.db,
+            privacy_mode=privacy,
+            db_path=db_path,
             check_updates=not args.no_update_check,
         ).loop()
     )

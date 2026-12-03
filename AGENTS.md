@@ -37,6 +37,12 @@
   - Do not remove, alter, or relocate this signature unless explicitly instructed.
 - **Update Badge:** When a newer release is known, a right-aligned `↑ vX.Y.Z available · [U] upgrade` badge renders on `y=6` in `C_WARN | A_BOLD`. It is skipped when the terminal is too narrow. It never overlaps the signature; keep the `margin + 30` guard.
 
+### ASCII Fallback
+- `--no-unicode` (or `BLIP_NO_UNICODE=1`) switches boxes, bars, sparklines, arrows, the wordmark, and decorative glyphs to ASCII. `--unicode` forces Unicode back on.
+- `set_unicode()` must run once in `main()` before drawing; it updates `LOGO_DOTS`, `PULSE_BARS`, and `SPARK_BARS`. `put()` and `CliPrinter.style()` translate decorative characters through `to_ascii()`.
+- When a glyph's width feeds layout math (heart, lock), use `g("heart")` / `g("lock")` so offsets are computed from the actual ASCII or Unicode string. Do not hard-code signature offsets.
+- Keep the ASCII wordmark at ≤22 columns so `info_x = margin + 24` remains valid.
+
 ---
 
 ## 3. Layout Architecture & Terminal Resizing
@@ -117,6 +123,20 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - Automatic checks are skipped for `source` installs (`auto_update_check_enabled()`)
   so development and demo recordings stay quiet; `--check-update` still works.
 
+### Configuration (`~/.blip/config.json`)
+- Optional defaults: `size`, `privacy`, `color`, `unicode`, `db`, `update_interval`.
+  `BLIP_CONFIG` overrides the path.
+- Precedence is **CLI flag > environment variable > config file > built-in default**
+  (`resolve_settings()`). Add explicit opposites (`--no-privacy`, `--color`,
+  `--unicode`) when a boolean needs to be overridden per run.
+- `load_config()` must never raise: unknown or invalid keys are returned as
+  issues, printed on stderr by `main()`, and skipped. The same issues feed
+  `--doctor`.
+- Config `update_interval` is exported as `BLIP_UPDATE_INTERVAL` only when the
+  environment does not already set it, preserving env > config.
+- Tests must never read the live config; pass an explicit path or set
+  `BLIP_CONFIG` to a temp file.
+
 ---
 
 ## 5. Privacy Mode & Keybindings
@@ -132,6 +152,7 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   - `S`: Cycle payload size (`25 MB` → `50 MB` → `100 MB`)
   - `Enter`: Open run details modal (`Esc`, `Enter`, `Q`, `C` to close)
   - `↑` / `↓`: Browse history rows (`←` / `→` also step runs inside modal)
+  - `Esc`: Cancel a running test (`SpeedTestRunner.cancel()`); also closes modals
   - `U`: Open the update modal (or report "up to date" / "check unavailable")
   - `P`: Toggle Privacy Mode
   - `D`: Delete selected run from SQLite
@@ -147,6 +168,13 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - **Update Checker Tests Must Be Offline:**
   - `tests/test_update.py` must never hit the network or write `~/.blip/update.json`. Pass an isolated `cache_path` (temp dir) and stub `blip.http.client.HTTPSConnection` for fetch tests. Run `python3 -m unittest discover -s tests`.
   - Never make `blip` download or execute an installer to upgrade itself; `U` and `--check-update` only print the channel-appropriate command.
+- **Test Suite Layout & Isolation:**
+  - `tests/test_helpers.py` (glyphs, bars, colo/IATA, interface parsing), `tests/test_config.py` (load + precedence), `tests/test_history.py` (temp SQLite + migrations), `tests/test_cli.py` (subprocess smoke with temp DB), and `tests/test_update.py`.
+  - Every test must use a temp DB/config (`BLIP_CONFIG`, `--db`, or explicit paths) and must not touch `~/.blip/history.db`, `~/.blip/config.json`, or the live update cache.
+  - The CLI subprocess tests clear `BLIP_*`/`NO_COLOR` from the inherited environment before running.
+- **ASCII & Cancellation Guardrails:**
+  - Verify `--no-unicode` by rendering the full TUI at `82x27` with a fake screen (or unit-testing `to_ascii`/`build_logo_lines`/`render_thick_bar`); the rendered cells must be pure ASCII.
+  - Cancellation must raise `TestCancelled` between chunks, never save a partial run, and exit `--run` with code `130`. Do not leave a blocked worker after cancellation.
 - **Protect Live User History (`~/.blip/history.db`):**
   - Never instantiate `HistoryStore()` with default arguments during automated tests. Always pass an isolated temporary path (e.g., `HistoryStore(Path("/tmp/blip_test.db"))`) and clean up temporary files afterward.
   - **Demo recording must never touch live history:** `assets/demo-tui.tape` must always pass `--db assets/demo.db`. The TUI recording performs a *real* speed test that saves a real result row. Seed via `python3 assets/seed_demo_db.py assets/demo.db`, and never point that script at `~/.blip/history.db`.

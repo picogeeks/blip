@@ -31,6 +31,7 @@ made with ♥ by picogeeks.com
 - [Installation](#installation)
   - [One-line installer](#one-line-installer)
   - [Package managers](#package-managers)
+  - [Updating blip](#updating-blip)
   - [From source](#from-source)
   - [Uninstall](#uninstall)
 - [Usage](#usage)
@@ -44,6 +45,7 @@ made with ♥ by picogeeks.com
   - [Payload presets](#payload-presets)
 - [Privacy Mode](#privacy-mode)
 - [Data and storage](#data-and-storage)
+- [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
 - [How it works](#how-it-works)
 - [Development](#development)
@@ -91,6 +93,7 @@ The installer verifies the download, installs to `~/.local/bin`, and prints the 
 - **Resilient engine.** Uses `speed.cloudflare.com` and automatically falls back to alternative endpoints if Cloudflare blocks the request.
 - **Automation friendly.** Headless `--run` and `--history` modes emit themed logs or structured JSON, with `--no-save` for throwaway checks.
 - **Update aware.** Checks GitHub Releases in the background and shows the upgrade command for your install method (`--check-update`; opt out with `BLIP_NO_UPDATE_CHECK`).
+- **Terminal friendly.** ASCII fallback for limited terminals, `~/.blip/config.json` defaults, and cancellable tests (`Esc` in the TUI, Ctrl-C in `--run`).
 
 ---
 
@@ -298,6 +301,7 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | `S` | Cycle payload preset (`25 MB` → `50 MB` → `100 MB`) |
 | `↑` / `↓` | Browse test history rows |
 | `Enter` | Open run details modal (`Esc`, `Enter`, `Q`, or `C` to close; `←`/`→` or `↑`/`↓` to step runs) |
+| `Esc` | Cancel a running test (also closes a modal) |
 | `U` | Show the upgrade command when a newer release is available |
 | `P` | Toggle Privacy Mode |
 | `D` | Delete the selected run from SQLite history |
@@ -314,10 +318,12 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | `--history [N]` | `20` | Print saved test history from SQLite to `stdout` (`0` for all runs) |
 | `-s`, `--size {25,50,100}` | `25` | Download payload preset in MB (`25`, `50`, or `100`) |
 | `-p`, `--privacy` | `False` | Enable Privacy Mode (redact ISP, location, IPs, device, VPN, edge) |
+| `--no-privacy` | — | Disable Privacy Mode even when the config file enables it |
 | `--no-save` | `False` | Do not save the CLI test result to SQLite history (CLI mode only) |
 | `--db PATH` | `~/.blip/history.db` | Custom path to the SQLite history database |
 | `--json` | `False` | Output the CLI test result as JSON (implies `--run`) |
-| `--no-color` | `False` | Disable ANSI colors in CLI mode |
+| `--no-color` / `--color` | auto | Force ANSI colors off or on |
+| `--no-unicode` / `--unicode` | auto | Force ASCII or Unicode boxes, bars, and glyphs |
 
 ### Payload presets
 
@@ -352,12 +358,36 @@ Enable with `-p` / `--privacy`, or press `P` in the TUI. `blip` redacts sensitiv
 
 ---
 
+## Configuration
+
+Optional defaults live in `~/.blip/config.json` (override the path with `BLIP_CONFIG`):
+
+```json
+{
+  "size": 50,
+  "privacy": false,
+  "color": true,
+  "unicode": true,
+  "db": "~/.blip/history.db",
+  "update_interval": "24h"
+}
+```
+
+- Precedence is **CLI flag > environment variable > config file > built-in default**.
+- `size` must be `25`, `50`, or `100`; `update_interval` accepts seconds or `30s`/`15m`/`24h`/`7d`.
+- Unknown or invalid keys are reported on stderr and ignored, so a bad config never stops `blip` from running.
+- Set `BLIP_NO_UNICODE=1` for ASCII-only output in terminals without Unicode support.
+- `--no-privacy`, `--color`, and `--unicode` override config values for a single run.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |
 | :--- | :--- |
 | `blip: command not found` | Add the install directory to `PATH`: `export PATH="$HOME/.local/bin:$PATH"`, then restart your shell. |
 | `Terminal window too small` | Resize to at least **82×27** characters, or zoom out the terminal font. |
+| Boxes or bars render as `?` or mojibake | Use `blip --no-unicode` or set `BLIP_NO_UNICODE=1`. |
 | macOS blocks the binary | Remove the quarantine flag: `xattr -d com.apple.quarantine "$(command -v blip)"`. |
 | `unsupported ... architecture` or musl Linux | Use PyPI: `pipx install blip-speedtest`, or [run from source](#from-source). |
 | TLS certificate errors | Point `blip` at your trust store: `SSL_CERT_FILE=/etc/ssl/cert.pem blip --run`. |
