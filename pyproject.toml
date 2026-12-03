@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blip-speedtest"
+dynamic = ["version"]
+description = "Zero-dependency terminal bandwidth & latency monitor"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Soumitri Pattnaik" },
+]
+keywords = [
+    "bandwidth",
+    "cli",
+    "latency",
+    "network",
+    "speedtest",
+    "terminal",
+    "tui",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console :: Curses",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Networking",
+    "Topic :: Terminals",
+]
+dependencies = []
+
+[project.scripts]
+blip = "blip:main"
+
+[project.urls]
+Homepage = "https://github.com/picogeeks/blip"
+Repository = "https://github.com/picogeeks/blip"
+Issues = "https://github.com/picogeeks/blip/issues"
+Changelog = "https://github.com/picogeeks/blip/releases"
+
+[tool.setuptools]
+py-modules = ["blip"]
+
+[tool.setuptools.dynamic]
+version = { attr = "blip.VERSION" }

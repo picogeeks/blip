@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Compile
+        run: python -m py_compile blip.py
+
+      - name: Enforce stdlib-only imports
+        run: python scripts/check_stdlib_only.py
+
+      - name: CLI smoke tests
+        run: |
+          python blip.py --version
+          python blip.py --help >/dev/null
+          python blip.py --history 5 --db "$RUNNER_TEMP/blip-ci.db" >/dev/null
+
+  package:
+    name: Build Python package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install packaging tools
+        run: python -m pip install build twine
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Validate metadata
+        run: python -m twine check dist/*
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Check shell scripts
+        run: |
+          bash -n install.sh
+          bash -n scripts/build_macos_binary.sh
+          bash -n scripts/build_linux_binary.sh
+          shellcheck install.sh scripts/*.sh
+
+  build-smoke:
+    name: Build Linux binary (smoke)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: ./scripts/build_linux_binary.sh x86_64
+
+      - name: Run on build host
+        run: |
+          ./dist/blip-linux-x86_64 --version
+          ./dist/blip-linux-x86_64 --history 5 --db "$RUNNER_TEMP/blip-build.db" >/dev/null
+
+      - name: Verify glibc 2.17 compatibility
+        run: |
+          docker run --rm \
+            -v "$PWD/dist/blip-linux-x86_64:/usr/local/bin/blip:ro" \
+            ubuntu:20.04 blip --version
+          docker run --rm \
+            -v "$PWD/dist/blip-linux-x86_64:/usr/local/bin/blip:ro" \
+            rockylinux:9 blip --version

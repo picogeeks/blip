@@ -31,35 +31,63 @@ made with ♥ by picogeeks.com
 
 ## Installation
 
-### Run from Source (Available Now)
-
-`blip` uses only the Python 3 standard library—no `pip install` required (macOS and Linux):
+### One-line installer (macOS & Linux)
 
 ```bash
-git clone https://github.com/piccogeek/blip.git
-cd blip
-python3 blip.py
+curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash
 ```
 
-### Prebuilt Binaries & Install Script (Planned)
+The installer downloads the matching standalone binary to `~/.local/bin` (no Python runtime required), verifies its SHA-256 checksum, and clears the macOS quarantine attribute. Override the location or pin a release with:
 
-An automated install script and standalone PyInstaller binaries are planned for:
+```bash
+curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \
+  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.1.0 bash
+```
 
 | Platform | Architectures |
 | :--- | :--- |
-| **macOS** | `x86_64` (Intel), `arm64` (Apple Silicon) |
-| **Linux** | `x86_64`, `arm64` (`aarch64`) |
+| **macOS** | `arm64` (Apple Silicon), `x86_64` (Intel) |
+| **Linux** (glibc 2.17+) | `aarch64` (`arm64`), `x86_64` |
 
-Once available, the install script will download the matching PyInstaller binary for your OS/architecture and place `blip` onto your system `PATH` with no Python runtime required.
+> **macOS note:** binaries are ad-hoc signed but not notarized. The installer removes the quarantine attribute automatically. If you downloaded a binary manually and macOS blocks it, run `xattr -d com.apple.quarantine /path/to/blip`.
+>
+> **Not covered:** Windows (no `curses`), 32-bit Linux, and `armv7`. On Alpine/musl or other architectures, install from PyPI or run from source.
+
+### PyPI (planned)
+
+Once published, the pure-Python package will be installable with:
+
+```bash
+pipx install blip-speedtest
+```
+
+### Homebrew & AUR (planned)
+
+```bash
+brew install picogeeks/tap/blip   # macOS/Linux Homebrew
+yay -S blip-bin                   # Arch Linux (AUR)
+```
+
+### Run from Source
+
+`blip` uses only the Python 3 standard library—no `pip install` required (macOS and Linux, Python 3.10+):
+
+```bash
+git clone https://github.com/picogeeks/blip.git
+cd blip
+python3 blip.py
+```
 
 ---
 
 ## Usage
 
+> If you installed a standalone binary, use `blip` instead of `python3 blip.py` in the examples below.
+
 ### Interactive TUI
 
 ```bash
-python3 blip.py
+python3 blip.py   # or: blip
 ```
 
 ### Headless CLI & JSON Mode
@@ -144,6 +172,26 @@ When Privacy Mode is enabled (`-p` / `--privacy` or `P` in the TUI), `blip` reda
 - **Interface:** Keeps media type (`Wi-Fi`, `Ethernet`), masks device name as `(•••)`
 - **VPN:** `•••` when active (blank when inactive)
 - **Edge Node:** `••• (Location Hidden)`
+
+---
+
+## Development
+
+Build a local macOS binary:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+./scripts/build_macos_binary.sh
+```
+
+Build a portable Linux binary (on Linux):
+
+```bash
+./scripts/build_linux_binary.sh x86_64
+```
+
+Release tags, GitHub Releases, and the asset layout are documented in [`docs/RELEASING.md`](docs/RELEASING.md).
 
 ---
 
