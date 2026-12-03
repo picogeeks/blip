@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DB_PATH = Path.home() / ".blip" / "history.db"
 
 LOGO_DOTS = ("·", "▪", "■", "▪")
