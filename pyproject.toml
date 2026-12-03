@@ -43,6 +43,7 @@ blip = "blip:main"
 
 [project.urls]
 Homepage = "https://github.com/picogeeks/blip"
+Website = "https://picogeeks.com"
 Repository = "https://github.com/picogeeks/blip"
 Issues = "https://github.com/picogeeks/blip/issues"
 Changelog = "https://github.com/picogeeks/blip/releases"
