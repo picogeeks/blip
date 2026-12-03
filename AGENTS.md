@@ -157,13 +157,15 @@ The top-level `README.md` embeds two GIFs generated with [VHS](https://github.co
 
 ## 8. Release & Packaging
 - **Binaries live in GitHub Releases, never in git:** `build/`, `dist/`, and `*.spec` are gitignored. A tag push triggers `.github/workflows/release.yml`, which builds and attaches the assets.
-- **Public repository requirement:** Release assets and `install.sh` are fetched without authentication. Keep the repository public; a private repo makes the installer and the `verify-release` / `verify-install-script` jobs fail.
+- **Public repository requirement:** Release assets and `install.sh` are fetched without authentication. Keep the repository public; a private repo makes the installer and the `verify-release` jobs fail.
 - **Tag/version contract:** The release tag must match `VERSION` in `blip.py` (prerelease suffixes such as `-rc1` are stripped before comparison). See [`docs/RELEASING.md`](docs/RELEASING.md) for the full checklist.
 - **Supported artifacts:** `blip-macos-arm64`, `blip-macos-x86_64`, `blip-linux-aarch64`, `blip-linux-x86_64`, plus `SHA256SUMS` and `install.sh`. Windows, 32-bit Linux, `armv7`, and musl-native builds are intentionally unsupported.
 - **Linux glibc floor:** Build Linux binaries with the pinned `python-build-standalone` release in `scripts/build_linux_binary.sh`; do not switch to the official manylinux images, whose CPython is statically linked and unsuitable for PyInstaller.
 - **macOS signing:** PyInstaller ad-hoc signs the binaries. The installer strips `com.apple.quarantine`; notarization is a future optional step.
 - **Installer constraints:** `install.sh` must stay bash 3.2 compatible (macOS default), verify `SHA256SUMS`, support `BLIP_VERSION`/`BLIP_INSTALL_DIR`, and never require `sudo`.
 - **Zero-dependency rule:** PyInstaller, `build`, and `twine` are build-time-only tools. Never add them as runtime imports. CI enforces stdlib-only imports via `scripts/check_stdlib_only.py`.
-- **Package name:** The future PyPI distribution is `blip-speedtest` (the console command remains `blip`); the plain `blip` name is already taken on PyPI.
+- **PyPI publishing:** Stable tags publish `blip-speedtest` (console command `blip`) through PyPI Trusted Publishing (OIDC) in the `publish-pypi` job, using the `pypi` environment. No API token is stored. Prerelease tags skip this job, and the job verifies the published package by installing it into a fresh virtual environment.
+- **README on PyPI:** The package long description is `README.md`. Keep images and documentation links absolute so they resolve on PyPI as well as on GitHub.
+- **Package name:** The PyPI distribution is `blip-speedtest` (the console command remains `blip`); the plain `blip` name is already taken on PyPI.
 - **Keep docs in sync:** Any change to asset names, supported platforms, build flags, or installer behavior must update `README.md`, `docs/RELEASING.md`, and this section.
 

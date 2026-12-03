@@ -11,9 +11,9 @@ made with ♥ by picogeeks.com
 
 **A fast, zero-dependency internet speed test CLI + TUI for your terminal.**
 
-[![CI](https://github.com/picogeeks/blip/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/picogeeks/blip/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/picogeeks/blip?color=00afff&label=release)](https://github.com/picogeeks/blip/releases/latest) [![MIT license](https://img.shields.io/badge/license-MIT-00d787)](LICENSE) ![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-00afff) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-af87ff)
+[![CI](https://github.com/picogeeks/blip/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/picogeeks/blip/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/picogeeks/blip?color=00afff&label=release)](https://github.com/picogeeks/blip/releases/latest) [![MIT license](https://img.shields.io/badge/license-MIT-00d787)](https://github.com/picogeeks/blip/blob/main/LICENSE) ![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-00afff) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-af87ff)
 
-`blip` measures your internet speed from the terminal. It ships as a standalone binary for **macOS** and **Linux** (`x86_64` and `arm64`) with **no Python runtime required**, or runs directly from source using nothing but the Python standard library.
+`blip` measures your internet speed from the terminal. It ships as a standalone binary for **macOS** and **Linux** (`x86_64` and `arm64`) with **no Python runtime required**, installs from PyPI as the pure-Python package [`blip-speedtest`](https://pypi.org/project/blip-speedtest/), or runs directly from source using nothing but the Python standard library.
 
 - **Interactive TUI** — live latency, download, and upload gauges, speed-trend sparklines, and a browsable run history.
 - **CLI and JSON modes** — scriptable one-shot tests with structured output for automation and dashboards.
@@ -72,13 +72,13 @@ The installer verifies the download, installs to `~/.local/bin`, and prints the 
 
 ### TUI recording
 
-![blip interactive TUI demo](assets/demo-tui.gif)
+![blip interactive TUI demo](https://raw.githubusercontent.com/picogeeks/blip/main/assets/demo-tui.gif)
 
 ### CLI recording
 
-![blip headless CLI demo](assets/demo-cli.gif)
+![blip headless CLI demo](https://raw.githubusercontent.com/picogeeks/blip/main/assets/demo-cli.gif)
 
-> Both recordings run in **Privacy Mode** (`--privacy`), so ISP, location, IPs, interface, VPN, and edge node are redacted. Regenerate them locally with [`./assets/record.sh`](assets/record.sh) (requires [VHS](https://github.com/charmbracelet/vhs)).
+> Both recordings run in **Privacy Mode** (`--privacy`), so ISP, location, IPs, interface, VPN, and edge node are redacted. Regenerate them locally with [`./assets/record.sh`](https://github.com/picogeeks/blip/blob/main/assets/record.sh) (requires [VHS](https://github.com/charmbracelet/vhs)).
 
 ---
 
@@ -125,11 +125,20 @@ curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh
 
 | Method | Command | Status |
 | :--- | :--- | :--- |
-| **PyPI** (pure Python) | `pipx install blip-speedtest` | Planned |
+| **PyPI** (pure Python) | `pipx install blip-speedtest` | Available |
 | **Homebrew** | `brew install picogeeks/tap/blip` | Planned |
 | **AUR** | `yay -S blip-bin` | Planned |
 
-Until these land, use the [one-line installer](#one-line-installer) or run [from source](#from-source).
+The PyPI distribution is `blip-speedtest`; the installed command is still `blip`. It needs **Python 3.10+**:
+
+```bash
+pipx install blip-speedtest
+
+# or, without pipx
+python3 -m pip install --user blip-speedtest
+```
+
+Homebrew and AUR are still planned. Until they land, use the [one-line installer](#one-line-installer) or run [from source](#from-source).
 
 ### From source
 
@@ -313,7 +322,7 @@ Enable with `-p` / `--privacy`, or press `P` in the TUI. `blip` redacts sensitiv
 | `blip: command not found` | Add the install directory to `PATH`: `export PATH="$HOME/.local/bin:$PATH"`, then restart your shell. |
 | `Terminal window too small` | Resize to at least **82×27** characters, or zoom out the terminal font. |
 | macOS blocks the binary | Remove the quarantine flag: `xattr -d com.apple.quarantine "$(command -v blip)"`. |
-| `unsupported ... architecture` or musl Linux | Use PyPI (`pipx install blip-speedtest`) once available, or [run from source](#from-source). |
+| `unsupported ... architecture` or musl Linux | Use PyPI: `pipx install blip-speedtest`, or [run from source](#from-source). |
 | TLS certificate errors | Point `blip` at your trust store: `SSL_CERT_FILE=/etc/ssl/cert.pem blip --run`. |
 | Test fails behind a firewall or proxy | `blip` retries with fallback endpoints; if it still fails, try another network or payload size. |
 | History looks empty | You may be reading a different database; pass the same `--db` path you tested with. |
@@ -348,12 +357,12 @@ Build a standalone binary for the current machine:
 ./scripts/build_linux_binary.sh x86_64   # Linux
 ```
 
-Regenerate the README demos with [`./assets/record.sh`](assets/record.sh) after any TUI or CLI output change. Release tags, GitHub Releases, and the asset layout are documented in [`docs/RELEASING.md`](docs/RELEASING.md).
+Regenerate the README demos with [`./assets/record.sh`](https://github.com/picogeeks/blip/blob/main/assets/record.sh) after any TUI or CLI output change. Release tags, GitHub Releases, and the asset layout are documented in [`docs/RELEASING.md`](https://github.com/picogeeks/blip/blob/main/docs/RELEASING.md).
 
-Contributions are welcome. `blip.py` must remain a single file with **standard-library imports only**; CI enforces this with [`scripts/check_stdlib_only.py`](scripts/check_stdlib_only.py). See [`AGENTS.md`](AGENTS.md) for the full project guardrails.
+Contributions are welcome. `blip.py` must remain a single file with **standard-library imports only**; CI enforces this with [`scripts/check_stdlib_only.py`](https://github.com/picogeeks/blip/blob/main/scripts/check_stdlib_only.py). See [`AGENTS.md`](https://github.com/picogeeks/blip/blob/main/AGENTS.md) for the full project guardrails.
 
 ---
 
 ## License
 
-[MIT](LICENSE) © 2026 Soumitri Pattnaik • [picogeeks.com](https://picogeeks.com)
+[MIT](https://github.com/picogeeks/blip/blob/main/LICENSE) © 2026 Soumitri Pattnaik • [picogeeks.com](https://picogeeks.com)

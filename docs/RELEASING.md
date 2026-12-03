@@ -1,7 +1,7 @@
 # Releasing blip
 
-This document explains how `blip` turns a git tag into downloadable binaries.
-It assumes no prior GitHub Actions or release experience.
+This document explains how `blip` turns a git tag into downloadable binaries
+and a PyPI package. It assumes no prior GitHub Actions or release experience.
 
 ## The mental model
 
@@ -50,20 +50,40 @@ The native binaries do **not** require Python to be installed. PyInstaller
 bundles a Python runtime. The application itself still uses only the standard
 library.
 
+Stable tags also publish the pure-Python package to
+[PyPI](https://pypi.org/project/blip-speedtest/) as `blip-speedtest`. The
+console command is `blip`, and the package requires Python 3.10+.
+
 ## One-time repository setup
 
 1. Push the repository to GitHub.
 2. Open **Settings → Actions → General** and make sure workflows are enabled.
 3. **The repository must be public.** Release assets and `install.sh` are
-   downloaded without authentication, and `verify-release` /
-   `verify-install-script` use plain `curl`. A private repository makes those
-   downloads return 404 and breaks the one-line installer.
+   downloaded without authentication, and `verify-release` uses plain `curl`.
+   A private repository makes those downloads return 404 and breaks the
+   one-line installer.
 4. The Linux ARM64 runner (`ubuntu-22.04-arm`) is available for public
    repositories. On a private repository, replace that matrix entry with a
    self-hosted or paid ARM runner.
-5. No secrets are needed for Phase 1. The workflow uses the built-in
-   `GITHUB_TOKEN`.
-6. Optional: protect the `main` branch and require the `CI` workflow to pass.
+5. Configure PyPI Trusted Publishing. No API token or repository secret is
+   stored.
+   - Sign in to [PyPI](https://pypi.org) and open
+     <https://pypi.org/manage/account/publishing/> (or the project's
+     **Settings → Publishing**).
+   - Add a pending publisher for `blip-speedtest` with these exact values:
+     - **Owner:** `picogeeks`
+     - **Repository name:** `blip`
+     - **Workflow name:** `release.yml`
+     - **Environment name:** `pypi`
+   - In GitHub, open **Settings → Environments** and create `pypi` if it does
+     not exist. Required reviewers are optional; if set, the PyPI job waits for
+     approval.
+   - The same settings can be repeated on
+     [TestPyPI](https://test.pypi.org/manage/account/publishing/) if you want
+     to rehearse uploads separately.
+6. No secrets are needed. GitHub Releases use the built-in `GITHUB_TOKEN`;
+   PyPI uses OIDC via the `pypi` environment.
+7. Optional: protect the `main` branch and require the `CI` workflow to pass.
 
 ## Release checklist
 
@@ -84,7 +104,8 @@ library.
    git push origin v0.2.0
    ```
 
-5. Watch the **Release** workflow under the **Actions** tab.
+5. Watch the **Release** workflow under the **Actions** tab. Stable tags also
+   run `publish-pypi`.
 6. Open the release page and verify the assets.
 7. Test the installer on at least one macOS and one Linux machine:
 
@@ -93,9 +114,23 @@ library.
    blip --version
    ```
 
+8. Verify the PyPI package:
+
+   ```bash
+   pipx install --force blip-speedtest
+   blip --version
+   ```
+
+9. If the PyPI job failed after the GitHub release succeeded, fix the cause and
+   use **Re-run failed jobs**. Never push the same version twice; PyPI versions
+   are immutable.
+
 The tag must match `blip.VERSION`. For a prerelease tag such as
 `v0.1.0-rc1`, the workflow strips the `-rc1` suffix before comparing, so
 `VERSION = "0.1.0"` is correct.
+
+Prerelease tags skip `publish-pypi`. Only stable tags (`vX.Y.Z`) publish to
+PyPI, so a prerelease can never claim the stable version on the index.
 
 ## Testing the pipeline before the first real release
 
@@ -166,6 +201,14 @@ versa.
 - Creates a draft release, uploads the assets, and publishes it.
 - Prerelease tags are marked as prereleases.
 
+`publish-pypi`
+- Runs only for stable tags.
+- Builds the sdist and wheel from the tagged source.
+- Validates the metadata with `twine check`.
+- Publishes with PyPI Trusted Publishing (OIDC) through the `pypi` environment.
+- Installs the published package into a fresh virtual environment and runs
+  `blip --version` and `blip --history` to confirm the index is serving it.
+
 `verify-release`
 - Downloads the public assets from the release.
 - Verifies checksums.
@@ -188,6 +231,7 @@ versa.
 | Release asset names | `scripts/build_*.sh`, `install.sh`, `.github/workflows/release.yml` |
 | Installer behavior | `install.sh` |
 | Package metadata | `pyproject.toml` |
+| PyPI publishing | `publish-pypi` in `.github/workflows/release.yml` |
 
 When you change `PBS_RELEASE`, update `PBS_VERSION` to a CPython version that
 exists in that release. Check the
@@ -228,21 +272,38 @@ Run `./scripts/build_linux_binary.sh x86_64` locally and read the Python
 preflight output. It checks for `curses`, `sqlite3`, `ssl`, and a shared
 `libpython`.
 
+**PyPI rejects the version as already existing**
+PyPI versions are immutable. Bump `VERSION`, commit, and tag a new release.
+Yank a bad release on PyPI instead of trying to re-upload the same version.
+
+**PyPI publish fails with an OIDC or trusted publisher error**
+Confirm the pending publisher on PyPI matches owner `picogeeks`, repository
+`blip`, workflow `release.yml`, and environment `pypi`. The job must have
+`id-token: write`, and the tag must be stable (`vX.Y.Z`, no suffix).
+
+**The PyPI description shows broken images or links**
+PyPI renders the README from the package metadata without the repository
+context. Keep images and doc links absolute (`https://github.com/...` or
+`https://raw.githubusercontent.com/...`).
+
 **A release was published with a bad asset**
 Delete or replace the asset on the release page, or delete the release and
 re-run the workflow. PyPI versions cannot be reused; yank a bad PyPI release
 instead of re-uploading the same version.
 
-## Later phases
-
-These are intentionally not part of Phase 1.
-
-### PyPI
+## PyPI publishing
 
 - Distribution name: `blip-speedtest`
 - Command: `blip`
-- Publish with PyPI Trusted Publishing (OIDC), no API token.
-- Add a `pypi` environment and a `publish-pypi` job after the release job.
+- Index: <https://pypi.org/project/blip-speedtest/>
+- Authentication: PyPI Trusted Publishing (OIDC), no API token
+- Trigger: stable tags only; prerelease tags skip the job
+- Environment: `pypi`
+- Job: `publish-pypi` in `.github/workflows/release.yml`
+
+## Later phases
+
+These are not implemented yet.
 
 ### Homebrew
 
