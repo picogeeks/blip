@@ -38,6 +38,25 @@ jobs:
       - name: Enforce stdlib-only imports
         run: python scripts/check_stdlib_only.py
 
+      - name: SSL context loads system roots
+        run: |
+          python - <<'PY'
+          import os
+          import ssl
+          import blip
+
+          os.environ.pop("SSL_CERT_FILE", None)
+          original = ssl.create_default_context
+          ssl.create_default_context = lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+          try:
+              ctx = blip._create_ssl_context()
+          finally:
+              ssl.create_default_context = original
+          count = len(ctx.get_ca_certs())
+          assert count > 0, "no CA certificates loaded"
+          print(f"loaded {count} CA certificates")
+          PY
+
       - name: CLI smoke tests
         run: |
           python blip.py --version

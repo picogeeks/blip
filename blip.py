@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 DB_PATH = Path.home() / ".blip" / "history.db"
 
 LOGO_DOTS = ("·", "▪", "■", "▪")
@@ -327,6 +327,36 @@ class HistoryStore:
             self.conn.commit()
 
 
+_CA_BUNDLE_CANDIDATES = (
+    "/etc/ssl/cert.pem",                    # macOS
+    "/etc/ssl/certs/ca-certificates.crt",   # Debian, Ubuntu, Alpine
+    "/etc/pki/tls/certs/ca-bundle.crt",     # RHEL, Fedora
+    "/etc/ssl/certs/ca-bundle.crt",         # Arch
+    "/etc/ssl/ca-bundle.pem",               # openSUSE
+)
+
+
+def _create_ssl_context() -> ssl.SSLContext:
+    """Create a TLS context that can verify certificates in frozen builds.
+
+    PyInstaller bundles OpenSSL, whose compiled-in CA path points at the
+    machine that built the binary. Load the operating system trust store so
+    the binary works on other machines.
+    """
+    ctx = ssl.create_default_context()
+    ssl_cert_file = os.environ.get("SSL_CERT_FILE")
+    if ssl_cert_file and os.path.isfile(ssl_cert_file):
+        return ctx
+    for path in _CA_BUNDLE_CANDIDATES:
+        if os.path.isfile(path):
+            try:
+                ctx.load_verify_locations(cafile=path)
+            except (OSError, ssl.SSLError):
+                continue
+            break
+    return ctx
+
+
 class SpeedTestRunner:
     """Headless network metadata & speed test engine shared by TUI and CLI modes."""
 
@@ -489,7 +519,7 @@ class SpeedTestRunner:
         return iface_summary, iface_type, vpn_name, lan_ip
 
     def _https_conn(self, host: str, timeout: float = 20.0) -> http.client.HTTPSConnection:
-        ctx = ssl.create_default_context()
+        ctx = _create_ssl_context()
         return http.client.HTTPSConnection(host, timeout=timeout, context=ctx)
 
     def _extract_tls_version(self, conn: http.client.HTTPSConnection) -> str:
