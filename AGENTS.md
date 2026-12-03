@@ -114,6 +114,8 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   (`detect_install_channel()` → `upgrade_command()`).
 - Passive CLI notices read the cache only (`check_for_update(network=False)`)
   and go to stderr, so `--json` output stays machine-clean.
+- Automatic checks are skipped for `source` installs (`auto_update_check_enabled()`)
+  so development and demo recordings stay quiet; `--check-update` still works.
 
 ---
 

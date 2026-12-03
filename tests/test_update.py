@@ -192,6 +192,17 @@ class ChannelTest(UpdateTestCase):
         with mock.patch.dict(os.environ, {blip.UPDATE_FAKE_CHANNEL_ENV: "homebrew"}):
             self.assertEqual(blip.detect_install_channel(), "homebrew")
 
+    def test_auto_check_skips_source_and_respects_opt_out(self) -> None:
+        with mock.patch.dict(os.environ, {blip.UPDATE_FAKE_CHANNEL_ENV: "source"}):
+            self.assertFalse(blip.auto_update_check_enabled())
+        with mock.patch.dict(os.environ, {blip.UPDATE_FAKE_CHANNEL_ENV: "pipx"}):
+            self.assertTrue(blip.auto_update_check_enabled())
+        with mock.patch.dict(
+            os.environ,
+            {blip.UPDATE_FAKE_CHANNEL_ENV: "pipx", blip.UPDATE_DISABLE_ENV: "1"},
+        ):
+            self.assertFalse(blip.auto_update_check_enabled())
+
 
 class UpgradeCommandTest(UpdateTestCase):
     def test_commands(self) -> None:

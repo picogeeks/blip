@@ -426,6 +426,17 @@ def updates_disabled() -> bool:
     return os.environ.get(UPDATE_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def auto_update_check_enabled() -> bool:
+    """True when the background check should run for this install.
+
+    Source checkouts are skipped so development and demo recordings stay quiet;
+    `--check-update` still works on demand.
+    """
+    if updates_disabled():
+        return False
+    return detect_install_channel() != "source"
+
+
 def _read_update_cache(path: Path = UPDATE_CACHE_PATH) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1071,7 +1082,7 @@ class BlipTUI(SpeedTestRunner):
         self.reload_history()
 
         threading.Thread(target=self._fetch_network_meta, daemon=True).start()
-        if check_updates and not updates_disabled():
+        if check_updates and auto_update_check_enabled():
             threading.Thread(target=self._update_worker, daemon=True).start()
 
     def _update_worker(self) -> None:
@@ -2192,7 +2203,7 @@ def run_cli_test(
 
 def _print_update_hint() -> None:
     """Print a cached-only update notice to stderr; never touches the network."""
-    if updates_disabled():
+    if not auto_update_check_enabled():
         return
     info = check_for_update(network=False)
     if info.get("update_available") and info.get("latest"):
