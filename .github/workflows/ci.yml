@@ -63,6 +63,9 @@ jobs:
           python blip.py --help >/dev/null
           python blip.py --history 5 --db "$RUNNER_TEMP/blip-ci.db" >/dev/null
 
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
   package:
     name: Build Python package
     runs-on: ubuntu-latest

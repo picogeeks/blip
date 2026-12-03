@@ -84,12 +84,13 @@ The installer verifies the download, installs to `~/.local/bin`, and prints the 
 
 ## Features
 
-- **Zero external dependencies.** Built entirely on the Python 3 standard library: `curses`, `sqlite3`, `http.client`, `ssl`, `threading`, `json`, and `argparse`.
+- **Zero external dependencies.** Built entirely on the Python 3 standard library: `curses`, `sqlite3`, `http.client`, `ssl`, `threading`, `json`, `textwrap`, and `argparse`.
 - **Real-time dashboard.** Watch latency, download, and upload update live with smooth progress bars, color-coded metric cards, and Unicode sparklines for recent runs.
 - **Browsable history.** Inspect any past run in a detail modal, step between runs, or delete entries without leaving the terminal.
 - **Connection awareness.** Reports ISP and ASN, location, public and LAN IP, edge node, TLS version, physical interface, and active VPN.
 - **Resilient engine.** Uses `speed.cloudflare.com` and automatically falls back to alternative endpoints if Cloudflare blocks the request.
 - **Automation friendly.** Headless `--run` and `--history` modes emit themed logs or structured JSON, with `--no-save` for throwaway checks.
+- **Update aware.** Checks GitHub Releases in the background and shows the upgrade command for your install method (`--check-update`; opt out with `BLIP_NO_UPDATE_CHECK`).
 
 ---
 
@@ -139,6 +140,39 @@ python3 -m pip install --user blip-speedtest
 ```
 
 Homebrew and AUR are still planned. Until they land, use the [one-line installer](#one-line-installer) or run [from source](#from-source).
+
+### Updating blip
+
+`blip` checks GitHub Releases for a newer stable version in the background and
+shows a badge in the TUI when one is available. Press `U` to see the upgrade
+command for your install method. The result is cached for 24 hours; `blip`
+never downloads or replaces anything on its own. Source checkouts skip the
+automatic check; use `blip --check-update` there.
+
+```bash
+# Check from the CLI (scripts, cron, CI)
+blip --check-update
+
+# Machine-readable
+blip --check-update --json
+
+# Skip the passive notice for one run
+blip --no-update-check
+```
+
+| Installed with | Upgrade command |
+| :--- | :--- |
+| One-line installer | `curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \| bash` |
+| PyPI | `python3 -m pip install --user --upgrade blip-speedtest` |
+| pipx | `pipx upgrade blip-speedtest` |
+| Homebrew (planned) | `brew upgrade blip-speedtest` |
+| AUR (planned) | `yay -Syu blip-speedtest` |
+| Source checkout | `git pull && python3 blip.py` |
+
+Set `BLIP_NO_UPDATE_CHECK=1` to disable the check permanently. During
+development, `BLIP_UPDATE_INTERVAL=0` forces a check on every launch and
+`BLIP_UPDATE_FAKE_LATEST=v9.9.9` simulates a newer release without publishing
+one. `BLIP_UPDATE_INTERVAL` accepts `30s`, `15m`, `24h`, `7d`, or raw seconds.
 
 ### From source
 
@@ -264,6 +298,7 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | `S` | Cycle payload preset (`25 MB` → `50 MB` → `100 MB`) |
 | `↑` / `↓` | Browse test history rows |
 | `Enter` | Open run details modal (`Esc`, `Enter`, `Q`, or `C` to close; `←`/`→` or `↑`/`↓` to step runs) |
+| `U` | Show the upgrade command when a newer release is available |
 | `P` | Toggle Privacy Mode |
 | `D` | Delete the selected run from SQLite history |
 | `Q` | Quit `blip` |
@@ -273,6 +308,8 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `-v`, `--version` | — | Show `blip` version and exit |
+| `--check-update` | `False` | Check GitHub Releases for a newer version and exit |
+| `--no-update-check` | `False` | Skip the passive update notice for this run |
 | `--run`, `--cli` | `False` | Run a speed test in non-TUI CLI mode and print logs to `stdout` |
 | `--history [N]` | `20` | Print saved test history from SQLite to `stdout` (`0` for all runs) |
 | `-s`, `--size {25,50,100}` | `25` | Download payload preset in MB (`25`, `50`, or `100`) |
@@ -310,7 +347,7 @@ Enable with `-p` / `--privacy`, or press `P` in the TUI. `blip` redacts sensitiv
 - Everything is stored locally in SQLite at `~/.blip/history.db` (override with `--db`).
 - Use `--no-save` for one-off CLI tests, or press `D` in the TUI to delete a run.
 - New columns are added through idempotent migrations, so older databases upgrade in place.
-- `blip` contains no telemetry, analytics, or accounts. The only network calls are to the speed test endpoints.
+- `blip` contains no telemetry, analytics, or accounts. Network calls are limited to the speed test endpoints and an optional GitHub Releases update check (disable with `BLIP_NO_UPDATE_CHECK=1`).
 - Removing `~/.blip` deletes all saved history; the app recreates it on the next run.
 
 ---

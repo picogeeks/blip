@@ -35,6 +35,7 @@
 - **Creator Signature:** Rendered directly beneath the logo on `y=6, x=margin`:
   - `made with ` (`C_MUTED`) + `♥` (`C_WARN | A_BOLD`) + ` by ` (`C_MUTED`) + `picogeeks.com` (`C_ACCENT`).
   - Do not remove, alter, or relocate this signature unless explicitly instructed.
+- **Update Badge:** When a newer release is known, a right-aligned `↑ vX.Y.Z available · [U] upgrade` badge renders on `y=6` in `C_WARN | A_BOLD`. It is skipped when the terminal is too narrow. It never overlaps the signature; keep the `margin + 30` guard.
 
 ---
 
@@ -99,6 +100,23 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - Table `results`: `id`, `tested_at`, `ping_ms`, `download_mbps`, `upload_mbps`, `isp`, `location`, `ip`, `iface`, `vpn`, `down_mb`, `up_mb`, `edge`.
 - Any new columns must be added via idempotent `ALTER TABLE` checks in `HistoryStore._init_and_migrate()` so existing user databases upgrade seamlessly.
 
+### Update Check (`~/.blip/update.json`)
+- `blip` checks GitHub Releases for the latest stable tag via the
+  `/releases/latest` redirect (the REST API is only a fallback, to avoid its
+  unauthenticated rate limit). Result is cached as
+  `{"checked_at", "latest", "url"}`, written atomically (`tmp` + `os.replace`).
+- Default cache TTL is 24h. `BLIP_UPDATE_INTERVAL` overrides it (`30s`, `15m`,
+  `24h`, `7d`, or raw seconds; `0` = every launch). `BLIP_NO_UPDATE_CHECK=1` or
+  `--no-update-check` disables it. `BLIP_UPDATE_FAKE_LATEST` /
+  `BLIP_UPDATE_FAKE_CHANNEL` are dev-only overrides that bypass the cache.
+- The app **notifies only**. It never downloads or replaces itself; the `U`
+  modal / `--check-update` print the upgrade command for the detected channel
+  (`detect_install_channel()` → `upgrade_command()`).
+- Passive CLI notices read the cache only (`check_for_update(network=False)`)
+  and go to stderr, so `--json` output stays machine-clean.
+- Automatic checks are skipped for `source` installs (`auto_update_check_enabled()`)
+  so development and demo recordings stay quiet; `--check-update` still works.
+
 ---
 
 ## 5. Privacy Mode & Keybindings
@@ -114,6 +132,7 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   - `S`: Cycle payload size (`25 MB` → `50 MB` → `100 MB`)
   - `Enter`: Open run details modal (`Esc`, `Enter`, `Q`, `C` to close)
   - `↑` / `↓`: Browse history rows (`←` / `→` also step runs inside modal)
+  - `U`: Open the update modal (or report "up to date" / "check unavailable")
   - `P`: Toggle Privacy Mode
   - `D`: Delete selected run from SQLite
   - `Q`: Quit application
@@ -125,6 +144,9 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - **Mandatory Syntax & Logic Verification:**
   - Always run `python3 -m py_compile blip.py` after any edit.
   - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports, and verify CLI modes (`--history`, `--json`) against an isolated temp DB when touched.
+- **Update Checker Tests Must Be Offline:**
+  - `tests/test_update.py` must never hit the network or write `~/.blip/update.json`. Pass an isolated `cache_path` (temp dir) and stub `blip.http.client.HTTPSConnection` for fetch tests. Run `python3 -m unittest discover -s tests`.
+  - Never make `blip` download or execute an installer to upgrade itself; `U` and `--check-update` only print the channel-appropriate command.
 - **Protect Live User History (`~/.blip/history.db`):**
   - Never instantiate `HistoryStore()` with default arguments during automated tests. Always pass an isolated temporary path (e.g., `HistoryStore(Path("/tmp/blip_test.db"))`) and clean up temporary files afterward.
   - **Demo recording must never touch live history:** `assets/demo-tui.tape` must always pass `--db assets/demo.db`. The TUI recording performs a *real* speed test that saves a real result row. Seed via `python3 assets/seed_demo_db.py assets/demo.db`, and never point that script at `~/.blip/history.db`.
