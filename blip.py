@@ -11,6 +11,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from datetime import datetime
@@ -355,6 +356,255 @@ def _create_ssl_context() -> ssl.SSLContext:
                 continue
             break
     return ctx
+
+
+REPO = "picogeeks/blip"
+RELEASES_URL = f"https://github.com/{REPO}/releases"
+UPDATE_CACHE_PATH = Path.home() / ".blip" / "update.json"
+DEFAULT_UPDATE_INTERVAL = 24 * 60 * 60
+UPDATE_DISABLE_ENV = "BLIP_NO_UPDATE_CHECK"
+UPDATE_INTERVAL_ENV = "BLIP_UPDATE_INTERVAL"
+UPDATE_FAKE_LATEST_ENV = "BLIP_UPDATE_FAKE_LATEST"
+UPDATE_FAKE_CHANNEL_ENV = "BLIP_UPDATE_FAKE_CHANNEL"
+
+CHANNEL_LABELS = {
+    "standalone": "standalone binary",
+    "homebrew": "Homebrew",
+    "pipx": "pipx",
+    "aur": "Arch (AUR)",
+    "pip": "pip / PyPI",
+    "source": "source checkout",
+}
+
+
+def parse_version(tag: str) -> tuple[int, int, int, int, int, str] | None:
+    """Parse a release tag into a comparable tuple.
+
+    The tuple is (major, minor, patch, extra, stable, prerelease), so stable
+    releases sort above prereleases: 0.3.0 -> (0, 3, 0, 0, 1, "") while
+    0.3.0-rc1 -> (0, 3, 0, 0, 0, "rc1"). Build metadata is ignored. Returns
+    None when the tag is not a version.
+    """
+    if not tag:
+        return None
+    match = re.fullmatch(r"v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", str(tag).strip())
+    if not match:
+        return None
+    parts = [int(part) for part in match.group(1).split(".")]
+    while len(parts) < 4:
+        parts.append(0)
+    parts = parts[:4]
+    prerelease = match.group(2) or ""
+    return (parts[0], parts[1], parts[2], parts[3], 0 if prerelease else 1, prerelease)
+
+
+def is_newer(latest: str, current: str) -> bool:
+    """Return True when `latest` is a newer release than `current`."""
+    new_ver, cur_ver = parse_version(latest), parse_version(current)
+    if new_ver is None or cur_ver is None:
+        return False
+    return new_ver > cur_ver
+
+
+def parse_update_interval(raw: str | None) -> int:
+    """Parse BLIP_UPDATE_INTERVAL into seconds; invalid values use 24h.
+
+    Accepts raw seconds or a suffix: 30s, 15m, 6h, 7d. A value of 0 forces a
+    check on every launch, which is useful during development.
+    """
+    if raw is None or not str(raw).strip():
+        return DEFAULT_UPDATE_INTERVAL
+    match = re.fullmatch(r"(\d+)\s*([smhd]?)", str(raw).strip().lower())
+    if not match:
+        return DEFAULT_UPDATE_INTERVAL
+    multiplier = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+    return min(int(match.group(1)) * multiplier, 30 * 86400)
+
+
+def updates_disabled() -> bool:
+    """True when update checks are disabled through the environment."""
+    return os.environ.get(UPDATE_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_update_cache(path: Path = UPDATE_CACHE_PATH) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if not isinstance(data.get("latest"), str) or not isinstance(data.get("checked_at"), (int, float)):
+        return None
+    return data
+
+
+def _write_update_cache(data: dict, path: Path = UPDATE_CACHE_PATH) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def fetch_latest_release(timeout: float = 5.0) -> tuple[str, str] | None:
+    """Return (tag, release_url) for the latest stable GitHub release.
+
+    Reads the `/releases/latest` redirect first so unauthenticated GitHub API
+    rate limits do not apply, then falls back to the REST API.
+    """
+    fake = os.environ.get(UPDATE_FAKE_LATEST_ENV, "").strip()
+    if fake:
+        return fake, f"{RELEASES_URL}/tag/{fake}"
+
+    try:
+        conn = http.client.HTTPSConnection("github.com", timeout=timeout, context=_create_ssl_context())
+        try:
+            conn.request(
+                "GET",
+                f"/{REPO}/releases/latest",
+                headers={"User-Agent": f"blip/{VERSION}", "Accept": "text/html"},
+            )
+            resp = conn.getresponse()
+            resp.read(256)
+            location = resp.getheader("Location") or ""
+            if resp.status in (301, 302, 303, 307, 308) and "/releases/tag/" in location:
+                tag = location.rstrip("/").rsplit("/", 1)[-1]
+                if parse_version(tag) is not None:
+                    return tag, f"{RELEASES_URL}/tag/{tag}"
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+
+    try:
+        conn = http.client.HTTPSConnection("api.github.com", timeout=timeout, context=_create_ssl_context())
+        try:
+            conn.request(
+                "GET",
+                f"/repos/{REPO}/releases/latest",
+                headers={
+                    "User-Agent": f"blip/{VERSION}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.status == 200:
+                data = json.loads(body.decode("utf-8"))
+                tag = data.get("tag_name")
+                url = data.get("html_url")
+                if isinstance(tag, str) and parse_version(tag) is not None:
+                    return tag, url if isinstance(url, str) else f"{RELEASES_URL}/tag/{tag}"
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    return None
+
+
+def check_for_update(
+    force: bool = False,
+    network: bool = True,
+    cache_path: Path = UPDATE_CACHE_PATH,
+    interval: int | None = None,
+) -> dict:
+    """Resolve update state without ever raising.
+
+    With network=False only the local cache is read, which keeps passive CLI
+    notices off the network. Returns installed/latest/url/update_available plus
+    cache metadata used by the CLI and TUI.
+    """
+    now = int(time.time())
+    fake = os.environ.get(UPDATE_FAKE_LATEST_ENV, "").strip()
+    if fake:
+        return {
+            "installed": VERSION,
+            "latest": fake,
+            "url": f"{RELEASES_URL}/tag/{fake}",
+            "update_available": is_newer(fake, VERSION),
+            "checked_at": now,
+            "stale": False,
+            "cached": False,
+            "error": None,
+        }
+
+    ttl = parse_update_interval(os.environ.get(UPDATE_INTERVAL_ENV)) if interval is None else interval
+    cached = _read_update_cache(cache_path)
+    fresh = bool(cached and 0 <= now - int(cached["checked_at"]) < ttl)
+    fetched = False
+    if network and (force or not fresh):
+        result = fetch_latest_release()
+        if result is not None:
+            tag, url = result
+            cached = {"checked_at": now, "latest": tag, "url": url}
+            _write_update_cache(cached, cache_path)
+            fetched = True
+
+    info = {
+        "installed": VERSION,
+        "latest": None,
+        "url": None,
+        "update_available": False,
+        "checked_at": None,
+        "stale": False,
+        "cached": False,
+        "error": None,
+    }
+    if cached:
+        info["latest"] = cached["latest"]
+        info["url"] = cached.get("url") or f"{RELEASES_URL}/tag/{cached['latest']}"
+        info["checked_at"] = int(cached["checked_at"])
+        info["update_available"] = is_newer(cached["latest"], VERSION)
+        info["cached"] = not fetched
+        info["stale"] = bool(not fetched and not fresh)
+    if network and not fetched and (force or not fresh):
+        info["error"] = "could not reach github.com"
+    return info
+
+
+def detect_install_channel() -> str:
+    """Best-effort detection of how this copy of blip was installed."""
+    fake = os.environ.get(UPDATE_FAKE_CHANNEL_ENV, "").strip().lower()
+    if fake in CHANNEL_LABELS:
+        return fake
+    if getattr(sys, "frozen", False):
+        return "standalone"
+    try:
+        script = Path(sys.argv[0]).resolve() if sys.argv and sys.argv[0] else Path()
+    except OSError:
+        script = Path()
+    text = str(script)
+    if "/Cellar/" in text or "/homebrew/" in text or "/linuxbrew/" in text:
+        return "homebrew"
+    if "/pipx/venvs/" in text:
+        return "pipx"
+    if text == "/usr/bin/blip" and Path("/var/lib/pacman").is_dir():
+        return "aur"
+    if (Path(__file__).resolve().parent / ".git").exists():
+        return "source"
+    return "pip"
+
+
+def upgrade_command(channel: str) -> str:
+    """Return the upgrade command shown for a detected install channel."""
+    commands = {
+        "standalone": f"curl -fsSL {RELEASES_URL}/latest/download/install.sh | bash",
+        "homebrew": "brew upgrade blip-speedtest",
+        "pipx": "pipx upgrade blip-speedtest",
+        "aur": "yay -Syu blip-speedtest",
+        "pip": "python3 -m pip install --user --upgrade blip-speedtest",
+        "source": "git pull && python3 blip.py",
+    }
+    return commands.get(channel, f"See {RELEASES_URL}/latest")
+
+
+def update_badge_text(info: dict | None) -> str:
+    """Return the compact TUI badge for an available update, or an empty string."""
+    if info and info.get("update_available") and info.get("latest"):
+        return f"↑ {info['latest']} available · [U] upgrade"
+    return ""
 
 
 class SpeedTestRunner:
@@ -797,6 +1047,7 @@ class BlipTUI(SpeedTestRunner):
         size_preset_idx: int = 0,
         privacy_mode: bool = False,
         db_path: Path = DB_PATH,
+        check_updates: bool = True,
     ) -> None:
         super().__init__()
         self.stdscr = stdscr
@@ -808,6 +1059,8 @@ class BlipTUI(SpeedTestRunner):
         self.is_testing = False
         self.privacy_mode = privacy_mode
         self.detail_modal_open = False
+        self.update_modal_open = False
+        self.update_info: dict | None = None
         self.size_preset_idx = size_preset_idx
         self.anim_tick = 0
         self.last_down_mb = SIZE_PRESETS[size_preset_idx][1] / 1_000_000
@@ -818,6 +1071,17 @@ class BlipTUI(SpeedTestRunner):
         self.reload_history()
 
         threading.Thread(target=self._fetch_network_meta, daemon=True).start()
+        if check_updates and not updates_disabled():
+            threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self) -> None:
+        """Check for a newer release in the background; never blocks the UI."""
+        try:
+            info = check_for_update()
+        except Exception:
+            return
+        with self.state_lock:
+            self.update_info = info
 
     def _setup_colors(self) -> None:
         curses.curs_set(0)
@@ -1065,6 +1329,74 @@ class BlipTUI(SpeedTestRunner):
             self.put(ctrl_y, cx, d_txt, curses.color_pair(self.C_MUTED))
             cx += len(d_txt) + 2
 
+    def _draw_update_modal(self, max_y: int, max_x: int) -> None:
+        """Centered modal with the detected install channel's upgrade command."""
+        info = self.update_info or {}
+        latest = str(info.get("latest") or "unknown")
+        url = str(info.get("url") or f"{RELEASES_URL}/latest")
+        channel = detect_install_channel()
+        command = upgrade_command(channel)
+        label = CHANNEL_LABELS.get(channel, channel)
+
+        modal_w = min(76, max_x - 6)
+        inner_w = modal_w - 4
+        if modal_w < 48 or max_y < 16:
+            return
+
+        command_lines = textwrap.wrap(command, width=max(20, inner_w)) or [command]
+        url_lines = textwrap.wrap(url, width=max(20, inner_w)) or [url]
+        modal_h = min(12 + len(command_lines) + len(url_lines), max_y - 4)
+        if modal_h < 10:
+            return
+        mx = (max_x - modal_w) // 2
+        my = (max_y - modal_h) // 2
+        self.draw_box(
+            my,
+            mx,
+            modal_h,
+            modal_w,
+            "UPDATE AVAILABLE",
+            curses.color_pair(self.C_WARN) | curses.A_BOLD,
+            fill_bg=True,
+        )
+
+        ctrl_y = my + modal_h - 2
+        y = my + 2
+        fields = [
+            ("Installed", f"v{VERSION}", self.C_WHITE),
+            ("Latest", latest, self.C_WARN),
+            ("Channel", label, self.C_ACCENT),
+        ]
+        for lbl, val, col in fields:
+            if y >= ctrl_y - 1:
+                break
+            self.put(y, mx + 2, f"{lbl:<10}:", curses.color_pair(self.C_MUTED), 11)
+            self.put(y, mx + 13, val, curses.color_pair(col) | curses.A_BOLD, inner_w - 11)
+            y += 1
+
+        if y + 1 < ctrl_y:
+            y += 1
+            self.put(y, mx + 2, "Upgrade with:", curses.color_pair(self.C_MUTED), inner_w)
+            y += 1
+            for line in command_lines:
+                if y >= ctrl_y - 1:
+                    break
+                self.put(y, mx + 2, line, curses.color_pair(self.C_ACCENT), inner_w)
+                y += 1
+
+        if y + 1 < ctrl_y:
+            y += 1
+            self.put(y, mx + 2, "Release notes:", curses.color_pair(self.C_MUTED), inner_w)
+            y += 1
+            for line in url_lines:
+                if y >= ctrl_y - 1:
+                    break
+                self.put(y, mx + 2, line, curses.color_pair(self.C_WHITE), inner_w)
+                y += 1
+
+        self.put(ctrl_y, mx + 2, "[Esc/Enter]", curses.color_pair(self.C_WHITE) | curses.A_BOLD)
+        self.put(ctrl_y, mx + 13, "Close", curses.color_pair(self.C_MUTED))
+
     def _handle_resize(self) -> None:
         """Drains burst KEY_RESIZE events from tmux pane zoom and forces a clean repaint."""
         self.stdscr.nodelay(True)
@@ -1130,6 +1462,8 @@ class BlipTUI(SpeedTestRunner):
             is_testing = self.is_testing
             privacy = self.privacy_mode
             modal_open = self.detail_modal_open
+            update_modal_open = self.update_modal_open
+            update_info = self.update_info
             size_label, down_bytes, up_bytes = SIZE_PRESETS[self.size_preset_idx]
             phase = self.phase
             ping_v, down_v, up_v = self.ping_val, self.down_val, self.up_val
@@ -1181,6 +1515,12 @@ class BlipTUI(SpeedTestRunner):
         self.put(6, margin + 10, "♥", curses.color_pair(self.C_WARN) | curses.A_BOLD)
         self.put(6, margin + 11, " by ", curses.color_pair(self.C_MUTED))
         self.put(6, margin + 15, "picogeeks.com", curses.color_pair(self.C_ACCENT))
+
+        badge = update_badge_text(update_info)
+        if badge:
+            badge_x = max_x - margin - len(badge)
+            if badge_x > margin + 30:
+                self.put(6, badge_x, badge, curses.color_pair(self.C_WARN) | curses.A_BOLD)
 
         info_x = margin + 24
         if is_testing:
@@ -1461,9 +1801,11 @@ class BlipTUI(SpeedTestRunner):
             self.put(max_y - 1, kx, desc, desc_attr)
             kx += len(desc) + 2
 
-        # ── 7. Overlay Detail Modal (if active) ─────────────────────────────
+        # ── 7. Overlay Modals (if active) ───────────────────────────────────
         if modal_open and rows:
             self._draw_detail_modal(max_y, max_x, rows, privacy)
+        if update_modal_open:
+            self._draw_update_modal(max_y, max_x)
 
         self.stdscr.refresh()
 
@@ -1476,6 +1818,12 @@ class BlipTUI(SpeedTestRunner):
 
             if key == curses.KEY_RESIZE:
                 self._handle_resize()
+                continue
+
+            # Modal-specific controls when the update popup is open
+            if self.update_modal_open:
+                if key in (27, 10, 13, curses.KEY_ENTER, ord("q"), ord("Q"), ord("c"), ord("C")):
+                    self.update_modal_open = False
                 continue
 
             # Modal-specific controls when details popup is open
@@ -1505,6 +1853,17 @@ class BlipTUI(SpeedTestRunner):
                         self.size_preset_idx = (self.size_preset_idx + 1) % len(SIZE_PRESETS)
                         lbl, d_b, u_b = SIZE_PRESETS[self.size_preset_idx]
                         self.status = f"Test payload set to {lbl} ({d_b // 1_000_000} MB ↓ / {u_b // 1_000_000} MB ↑)"
+            elif key in (ord("u"), ord("U")):
+                with self.state_lock:
+                    info = self.update_info
+                if info and info.get("update_available"):
+                    self.update_modal_open = True
+                elif info and info.get("latest"):
+                    with self.state_lock:
+                        self.status = f"blip v{VERSION} is up to date (latest {info['latest']})"
+                else:
+                    with self.state_lock:
+                        self.status = f"Could not check for updates — {RELEASES_URL}/latest"
             elif key in (10, 13, curses.KEY_ENTER) and self.rows:
                 self.detail_modal_open = True
             elif key in (ord("r"), ord("R")):
@@ -1614,6 +1973,7 @@ def run_cli_test(
     db_path: Path,
     as_json: bool,
     no_color: bool,
+    check_updates: bool = True,
 ) -> int:
     """Runs a non-TUI speed test and prints detailed, themed logs (or JSON) to stdout."""
     is_tty = sys.stdout.isatty()
@@ -1824,6 +2184,67 @@ def run_cli_test(
     )
     print(sig)
 
+    if check_updates:
+        _print_update_hint()
+
+    return 0
+
+
+def _print_update_hint() -> None:
+    """Print a cached-only update notice to stderr; never touches the network."""
+    if updates_disabled():
+        return
+    info = check_for_update(network=False)
+    if info.get("update_available") and info.get("latest"):
+        channel = detect_install_channel()
+        print(
+            f"↑ {info['latest']} is available (installed v{VERSION}) — upgrade: {upgrade_command(channel)}",
+            file=sys.stderr,
+        )
+
+
+def run_cli_check_update(as_json: bool, no_color: bool) -> int:
+    """Prints update status for --check-update and returns an exit code."""
+    info = check_for_update(force=True)
+    channel = detect_install_channel()
+    command = upgrade_command(channel)
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "installed": info["installed"],
+                    "latest": info.get("latest"),
+                    "update_available": bool(info.get("update_available")),
+                    "url": info.get("url"),
+                    "channel": channel,
+                    "upgrade_command": command,
+                    "stale": bool(info.get("stale")),
+                    "error": info.get("error"),
+                },
+                indent=2,
+            )
+        )
+        return 0 if info.get("latest") else 1
+
+    is_tty = sys.stdout.isatty()
+    use_color = is_tty and not no_color and not os.environ.get("NO_COLOR")
+    out = CliPrinter(use_color=use_color, is_tty=is_tty)
+    latest = info.get("latest")
+    if not latest:
+        print(out.style("Could not check for updates.", "warn", "bold"))
+        print(out.style(f"  See {RELEASES_URL}/latest", "muted"))
+        return 1
+
+    if info.get("update_available"):
+        print(out.style(f"Update available: v{VERSION} → {latest}", "warn", "bold"))
+        print(out.style(f"  Release : {info.get('url')}", "accent"))
+        print(out.style(f"  Channel : {CHANNEL_LABELS.get(channel, channel)}", "muted"))
+        print(out.style(f"  Upgrade : {command}", "white", "bold"))
+    else:
+        print(out.style(f"blip v{VERSION} is up to date (latest {latest})", "down", "bold"))
+    if info.get("stale"):
+        print(out.style("  (cached result; github.com was unreachable)", "muted"))
     return 0
 
 
@@ -1987,6 +2408,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "  blip --run --json --no-save Output JSON without writing to history.db\n"
             "  blip --history              Show recent 20 runs from history.db\n"
             "  blip --history 0 --json     Dump all saved runs as JSON\n"
+            "  blip --check-update         Check GitHub Releases for a newer version\n"
         ),
     )
     parser.add_argument(
@@ -1994,6 +2416,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--version",
         action="version",
         version=f"blip v{VERSION}",
+    )
+    parser.add_argument(
+        "--check-update",
+        action="store_true",
+        help="Check GitHub Releases for a newer version and exit",
+    )
+    parser.add_argument(
+        "--no-update-check",
+        action="store_true",
+        help="Skip the passive update notice for this run",
     )
     parser.add_argument(
         "--run",
@@ -2053,6 +2485,9 @@ def main() -> None:
     size_map = {25: 0, 50: 1, 100: 2}
     preset_idx = size_map[args.size]
 
+    if args.check_update:
+        raise SystemExit(run_cli_check_update(as_json=args.json, no_color=args.no_color))
+
     if args.history is not None:
         raise SystemExit(
             run_cli_history(
@@ -2073,6 +2508,7 @@ def main() -> None:
                 db_path=args.db,
                 as_json=args.json,
                 no_color=args.no_color,
+                check_updates=not args.no_update_check,
             )
         )
 
@@ -2083,6 +2519,7 @@ def main() -> None:
             size_preset_idx=preset_idx,
             privacy_mode=args.privacy,
             db_path=args.db,
+            check_updates=not args.no_update_check,
         ).loop()
     )
 

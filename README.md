@@ -140,6 +140,38 @@ python3 -m pip install --user blip-speedtest
 
 Homebrew and AUR are still planned. Until they land, use the [one-line installer](#one-line-installer) or run [from source](#from-source).
 
+### Updating blip
+
+`blip` checks GitHub Releases for a newer stable version in the background and
+shows a badge in the TUI when one is available. Press `U` to see the upgrade
+command for your install method. The result is cached for 24 hours; `blip`
+never downloads or replaces anything on its own.
+
+```bash
+# Check from the CLI (scripts, cron, CI)
+blip --check-update
+
+# Machine-readable
+blip --check-update --json
+
+# Skip the passive notice for one run
+blip --no-update-check
+```
+
+| Installed with | Upgrade command |
+| :--- | :--- |
+| One-line installer | `curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \| bash` |
+| PyPI | `python3 -m pip install --user --upgrade blip-speedtest` |
+| pipx | `pipx upgrade blip-speedtest` |
+| Homebrew (planned) | `brew upgrade blip-speedtest` |
+| AUR (planned) | `yay -Syu blip-speedtest` |
+| Source checkout | `git pull && python3 blip.py` |
+
+Set `BLIP_NO_UPDATE_CHECK=1` to disable the check permanently. During
+development, `BLIP_UPDATE_INTERVAL=0` forces a check on every launch and
+`BLIP_UPDATE_FAKE_LATEST=v9.9.9` simulates a newer release without publishing
+one. `BLIP_UPDATE_INTERVAL` accepts `30s`, `15m`, `24h`, `7d`, or raw seconds.
+
 ### From source
 
 `blip` needs **Python 3.10+** and nothing else:

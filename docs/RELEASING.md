@@ -121,9 +121,19 @@ console command is `blip`, and the package requires Python 3.10+.
    blip --version
    ```
 
-9. If the PyPI job failed after the GitHub release succeeded, fix the cause and
-   use **Re-run failed jobs**. Never push the same version twice; PyPI versions
-   are immutable.
+9. Confirm the in-app updater sees the new version. The release must **not** be a
+   draft, and a prerelease tag keeps `releases/latest` pointing at the previous
+   stable version:
+
+   ```bash
+   curl -sS -o /dev/null -D - https://github.com/picogeeks/blip/releases/latest | grep -i '^location:'
+   # expect: location: https://github.com/picogeeks/blip/releases/tag/vX.Y.Z
+   blip --check-update
+   ```
+
+10. If the PyPI job failed after the GitHub release succeeded, fix the cause and
+    use **Re-run failed jobs**. Never push the same version twice; PyPI versions
+    are immutable.
 
 The tag must match `blip.VERSION`. For a prerelease tag such as
 `v0.1.0-rc1`, the workflow strips the `-rc1` suffix before comparing, so
