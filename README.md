@@ -1,28 +1,17 @@
-<div align="center">
-
-<pre>
+```text
 ██╗     ██╗ ●
 ██║     ██║██╗██████╗
 ██████╗ ██║██║██╔══██╗
 ██████╔╝██║██║██████╔╝
 ╚═════╝ ╚═╝╚═╝██╔═══╝
-</pre>
+made with ♥ by picogeeks.com
+```
 
-<h1>blip</h1>
+# blip
 
-<p><strong>A fast, zero-dependency internet speed test CLI + TUI for your terminal.</strong></p>
+**A fast, zero-dependency internet speed test CLI + TUI for your terminal.**
 
-<p><sub>made with ♥ by <a href="https://picogeeks.com">picogeeks.com</a></sub></p>
-
-<p>
-  <a href="https://github.com/picogeeks/blip/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/picogeeks/blip/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/picogeeks/blip/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/picogeeks/blip?color=00afff&label=release"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-00d787"></a>
-  <img alt="macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-00afff">
-  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-af87ff">
-</p>
-
-</div>
+[![CI](https://github.com/picogeeks/blip/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/picogeeks/blip/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/picogeeks/blip?color=00afff&label=release)](https://github.com/picogeeks/blip/releases/latest) [![MIT license](https://img.shields.io/badge/license-MIT-00d787)](LICENSE) ![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-00afff) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-af87ff)
 
 `blip` measures your internet speed from the terminal. It ships as a standalone binary for **macOS** and **Linux** (`x86_64` and `arm64`) with **no Python runtime required**, or runs directly from source using nothing but the Python standard library.
 
