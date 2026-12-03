@@ -7,6 +7,7 @@
 #   BLIP_VERSION       latest (default) or a release tag such as v0.1.0
 #   BLIP_INSTALL_DIR   installation directory (default: ~/.local/bin)
 #   BLIP_REPO          GitHub repository (default: picogeeks/blip)
+#   NO_COLOR           disable ANSI colours when set
 #
 # This script is intentionally bash 3.2 compatible because macOS ships bash 3.2.
 
@@ -32,6 +33,155 @@ die() {
     exit 1
 }
 
+# ---------------------------------------------------------------------------
+# Presentation helpers
+# ---------------------------------------------------------------------------
+
+C_RESET=''
+C_BOLD=''
+C_ACCENT=''
+C_MUTED=''
+C_WARN=''
+C_DOWN=''
+C_UP=''
+C_WHITE=''
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    C_RESET="$(printf '\033[0m')"
+    C_BOLD="$(printf '\033[1m')"
+    C_ACCENT="$(printf '\033[38;5;39m')"
+    C_MUTED="$(printf '\033[38;5;244m')"
+    C_WARN="$(printf '\033[38;5;214m')"
+    C_DOWN="$(printf '\033[38;5;42m')"
+    C_UP="$(printf '\033[38;5;141m')"
+    C_WHITE="$(printf '\033[38;5;255m')"
+fi
+
+UNICODE=0
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
+        UNICODE=1
+        ;;
+esac
+# macOS terminals are UTF-8 by default even when the locale is unset.
+if [ "$UNICODE" -eq 0 ] && [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+    UNICODE=1
+fi
+
+if [ "$UNICODE" -eq 1 ]; then
+    SYM_ARROW='→'
+    SYM_OK='✓'
+    SYM_DOT='●'
+    SYM_HEART='♥'
+    SYM_WARN='!'
+else
+    SYM_ARROW='->'
+    SYM_OK='ok'
+    SYM_DOT='*'
+    SYM_HEART='<3'
+    SYM_WARN='!'
+fi
+
+paint() {
+    # paint <ansi-code> <text...>
+    code="$1"
+    shift
+    if [ -n "$code" ]; then
+        printf '%s%s%s' "$code" "$*" "$C_RESET"
+    else
+        printf '%s' "$*"
+    fi
+}
+
+accent() { paint "$C_ACCENT" "$@"; }
+dim() { paint "$C_MUTED" "$@"; }
+warn() { paint "$C_WARN" "$@"; }
+down() { paint "$C_DOWN" "$@"; }
+up() { paint "$C_UP" "$@"; }
+white() { paint "$C_WHITE" "$@"; }
+strong() { paint "$C_BOLD$C_WHITE" "$@"; }
+heading() { paint "$C_BOLD$C_ACCENT" "$@"; }
+
+print_logo() {
+    if [ "$UNICODE" -eq 1 ]; then
+        printf '%s %s\n' "$(white '██╗     ██╗')" "$(accent "$SYM_DOT")"
+        printf '%s\n' "$(white '██║     ██║██╗██████╗')"
+        printf '%s\n' "$(white '██████╗ ██║██║██╔══██╗')"
+        printf '%s\n' "$(white '██████╔╝██║██║██████╔╝')"
+        printf '%s\n' "$(white '╚═════╝ ╚═╝╚═╝██╔═══╝')"
+    else
+        printf '%s %s\n' "$(white '  ____  _     ___ ____')" "$(accent "$SYM_DOT")"
+        printf '%s\n' "$(white " | __ )| |   |_ _|  _ \\")"
+        printf '%s\n' "$(white " |  _ \\| |    | || |_) |")"
+        printf '%s\n' "$(white ' | |_) | |___ | ||  __/')"
+        printf '%s\n' "$(white ' |____/|_____|___|_|')"
+    fi
+    printf '%s%s%s %s %s\n' \
+        "$C_MUTED" 'made with' "$C_RESET" \
+        "$(warn "$SYM_HEART")" \
+        "$(dim 'by ')$(accent 'picogeeks.com')"
+}
+
+print_header() {
+    printf '\n'
+    print_logo
+    printf '\n'
+    printf '  %s %s\n' "$(strong 'blip installer')" "$(dim "$SYM_DOT terminal bandwidth & latency monitor")"
+    printf '\n'
+}
+
+row() {
+    # row <label> <value> — informational step
+    printf '  %s  %s  %s\n' \
+        "$(accent "$SYM_ARROW")" \
+        "$(dim "$(printf '%-12s' "$1")")" \
+        "$2"
+}
+
+ok_row() {
+    # ok_row <label> <value> — completed step
+    printf '  %s  %s  %s\n' \
+        "$(down "$SYM_OK")" \
+        "$(dim "$(printf '%-12s' "$1")")" \
+        "$2"
+}
+
+note_row() {
+    # note_row <label> <value> — advisory line
+    printf '  %s  %s  %s\n' \
+        "$(warn "$SYM_WARN")" \
+        "$(dim "$(printf '%-12s' "$1")")" \
+        "$2"
+}
+
+print_quick_start() {
+    printf '  %s\n\n' "$(heading 'Quick start')"
+    printf '    %s  %s\n' "$(white 'blip')"                "$(dim 'launch the interactive TUI')"
+    printf '    %s  %s\n' "$(white 'blip --run')"          "$(dim 'run a speed test in the terminal')"
+    printf '    %s  %s\n' "$(white 'blip --run --json')"   "$(dim 'print the result as JSON')"
+    printf '    %s  %s\n' "$(white 'blip --history')"      "$(dim 'show saved test runs')"
+    printf '    %s  %s\n' "$(white 'blip --version')"      "$(dim 'print the installed version')"
+    printf '    %s  %s\n' "$(white 'blip --help')"         "$(dim 'list every option')"
+    printf '\n'
+    printf '    %s\n' "$(dim 'Add --privacy to redact ISP, location, IPs, interface, and VPN.')"
+}
+
+print_footer() {
+    printf '  %s  %s\n' "$(dim 'Docs')" "$(accent "https://github.com/${REPO}")"
+    printf '  %s  %s\n' "$(dim 'Issues')" "$(accent "https://github.com/${REPO}/issues")"
+}
+
+print_uninstall_hint() {
+    hint_base="https://github.com/${REPO}/releases/latest/download/install.sh"
+    default_dir="${HOME:-}/.local/bin"
+    if [ "$INSTALL_DIR" = "$default_dir" ]; then
+        printf '  curl -fsSL %s | bash -s -- --uninstall\n' "$hint_base"
+    else
+        printf '  curl -fsSL %s | BLIP_INSTALL_DIR="%s" bash -s -- --uninstall\n' \
+            "$hint_base" "$INSTALL_DIR"
+    fi
+}
+
 usage() {
     cat <<'USAGE'
 Usage: install.sh [options]
@@ -45,6 +195,7 @@ Environment:
   BLIP_VERSION       latest (default) or a release tag such as v0.1.0
   BLIP_INSTALL_DIR   installation directory (default: ~/.local/bin)
   BLIP_REPO          GitHub repository (default: picogeeks/blip)
+  NO_COLOR           disable ANSI colours when set
 USAGE
 }
 
@@ -87,13 +238,28 @@ case "$VERSION" in
 esac
 
 if [ "$UNINSTALL" -eq 1 ]; then
+    print_header
     if [ -e "$INSTALL_DIR/$PROG" ]; then
-        rm -f "$INSTALL_DIR/$PROG"
-        say "Removed $INSTALL_DIR/$PROG"
+        if [ "$DRY_RUN" -eq 1 ]; then
+            row 'Would remove' "$INSTALL_DIR/$PROG"
+        else
+            rm -f "$INSTALL_DIR/$PROG"
+            ok_row 'Removed' "$INSTALL_DIR/$PROG"
+        fi
     else
-        say "blip is not installed in $INSTALL_DIR"
+        note_row 'Not found' "blip is not installed in $INSTALL_DIR"
     fi
-    say "History database (if any) was left untouched: $HOME/.blip/history.db"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '\n'
+        printf '  %s\n\n' "$(dim 'Dry run: nothing was removed.')"
+        exit 0
+    fi
+    printf '\n'
+    printf '  %s\n' "$(dim "Saved history was left in place: $HOME/.blip/history.db")"
+    printf '  %s\n' "$(dim 'Remove it too with: rm -rf ~/.blip')"
+    printf '\n'
+    printf '  %s\n' "$(accent "Thanks for using blip $SYM_HEART")"
+    printf '\n'
     exit 0
 fi
 
@@ -155,12 +321,18 @@ ASSET_URL="${BASE_URL}/${ASSET}"
 SUMS_URL="${BASE_URL}/SHA256SUMS"
 
 if [ "$DRY_RUN" -eq 1 ]; then
-    say "OS:          $OS_NAME"
-    say "Arch:        $ARCH"
-    say "Asset:       $ASSET"
-    say "URL:         $ASSET_URL"
-    say "Checksums:   $SUMS_URL"
-    say "Install dir: $INSTALL_DIR"
+    print_header
+    row 'Platform' "$OS_NAME $ARCH"
+    row 'Asset' "$ASSET"
+    row 'Release' "$VERSION"
+    row 'URL' "$ASSET_URL"
+    row 'Checksums' "$SUMS_URL"
+    row 'Install dir' "$INSTALL_DIR"
+    if [ -e "$INSTALL_DIR/$PROG" ]; then
+        row 'Installed' "$("$INSTALL_DIR/$PROG" --version 2>/dev/null || echo 'present')"
+    fi
+    printf '\n'
+    printf '  %s\n' "$(dim 'Dry run: nothing was downloaded or installed.')"
     exit 0
 fi
 
@@ -200,9 +372,23 @@ PY
     fi
 }
 
-say "Downloading ${ASSET}..."
+PREV_VERSION=''
+if [ -x "$INSTALL_DIR/$PROG" ]; then
+    PREV_VERSION="$("$INSTALL_DIR/$PROG" --version 2>/dev/null || true)"
+fi
+
+print_header
+row 'Platform' "$OS_NAME $ARCH"
+row 'Asset' "$ASSET"
+row 'Release' "$VERSION"
+printf '\n'
+
+row 'Download' "$ASSET"
 fetch "$ASSET_URL" "$TMPDIR/$ASSET"
 fetch "$SUMS_URL" "$TMPDIR/SHA256SUMS"
+
+BYTES="$(wc -c < "$TMPDIR/$ASSET" | tr -d '[:space:]')"
+SIZE="$(awk -v b="$BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')"
 
 EXPECTED="$(awk -v name="$ASSET" '$2 == name { print $1 }' "$TMPDIR/SHA256SUMS")"
 if [ -z "$EXPECTED" ]; then
@@ -212,6 +398,7 @@ ACTUAL="$(sha256_file "$TMPDIR/$ASSET")"
 if [ "$ACTUAL" != "$EXPECTED" ]; then
     die "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)"
 fi
+ok_row 'Checksum' "verified ($SIZE)"
 
 chmod +x "$TMPDIR/$ASSET"
 
@@ -220,28 +407,45 @@ if [ "$OS_NAME" = "macos" ]; then
     if command -v codesign >/dev/null 2>&1; then
         codesign --verify "$TMPDIR/$ASSET" >/dev/null 2>&1 \
             || die "downloaded macOS binary failed code signature verification"
+        ok_row 'Signature' 'verified'
     fi
 fi
 
-if ! RUN_ERROR="$("$TMPDIR/$ASSET" --version 2>&1)"; then
-    die "downloaded $ASSET failed to run on this system: ${RUN_ERROR:-unknown error}. Install from PyPI instead: pipx install blip-speedtest"
+if ! RUN_OUTPUT="$("$TMPDIR/$ASSET" --version 2>&1)"; then
+    die "downloaded $ASSET failed to run on this system: ${RUN_OUTPUT:-unknown error}. Install from PyPI instead: pipx install blip-speedtest"
 fi
+ok_row 'Binary' "$RUN_OUTPUT"
 
 mkdir -p "$INSTALL_DIR"
 if ! install -m 0755 "$TMPDIR/$ASSET" "$INSTALL_DIR/$PROG"; then
     die "could not install to $INSTALL_DIR (set BLIP_INSTALL_DIR to a writable directory)"
 fi
+ok_row 'Installed' "$INSTALL_DIR/$PROG"
 
-printf '\nInstalled %s\n' "$INSTALL_DIR/$PROG"
-"$INSTALL_DIR/$PROG" --version || true
+if [ -n "$PREV_VERSION" ] && [ "$PREV_VERSION" != "$RUN_OUTPUT" ]; then
+    ok_row 'Updated' "$PREV_VERSION $SYM_ARROW $RUN_OUTPUT"
+fi
+printf '\n'
 
 case ":${PATH:-}:" in
     *":$INSTALL_DIR:"*)
         ;;
     *)
-        printf '\n%s is not on your PATH. Add it with:\n' "$INSTALL_DIR"
+        note_row 'PATH' "$INSTALL_DIR is not on your PATH"
+        printf '    %s\n' "$(dim 'Add it with:')"
         # shellcheck disable=SC2016  # $PATH is intentionally literal here.
-        printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
-        printf 'Then restart your shell or add that line to your shell profile.\n'
+        printf '      %s\n' "$(accent "export PATH=\"$INSTALL_DIR:\$PATH\"")"
+        printf '    %s\n\n' "$(dim 'Then restart your shell or add that line to your shell profile.')"
         ;;
 esac
+
+print_quick_start
+printf '\n'
+printf '  %s %s\n' "$(heading 'History')" "$(dim "$HOME/.blip/history.db")"
+printf '  %s %s\n' "$(heading 'Uninstall')" "$(dim 'removes the binary, keeps your history')"
+print_uninstall_hint
+printf '\n'
+print_footer
+printf '\n'
+printf '  %s\n' "$(down "$SYM_OK") $(strong 'blip is ready.')"
+printf '\n'
