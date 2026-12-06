@@ -121,7 +121,7 @@ console command is `blip`, and the package requires Python 3.10+.
    blip --version
    ```
 
-9. Confirm the in-app updater sees the new version. The release must **not** be a
+9. Confirm the in-app update checker sees the new version. The release must **not** be a
    draft, and a prerelease tag keeps `releases/latest` pointing at the previous
    stable version:
 

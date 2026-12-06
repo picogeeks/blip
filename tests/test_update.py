@@ -225,5 +225,121 @@ class BadgeTest(UpdateTestCase):
         self.assertEqual(blip.update_badge_text({"update_available": False, "latest": "v0.2.0"}), "")
 
 
+class DismissTest(UpdateTestCase):
+    def test_dismiss_persists_and_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "update.json"
+            blip._write_update_cache(
+                {"checked_at": int(blip.time.time()), "latest": "v9.9.9"}, path
+            )
+            blip.dismiss_update_version("v9.9.9", path)
+            info = blip.check_for_update(network=False, cache_path=path, interval=86400)
+            self.assertEqual(info["dismissed"], "v9.9.9")
+
+    def test_empty_version_is_a_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "update.json"
+            blip.dismiss_update_version("", path)
+            self.assertFalse(path.exists())
+
+    def test_refresh_keeps_match_and_clears_newer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "update.json"
+            blip._write_update_cache(
+                {"checked_at": 1, "latest": "v9.9.9", "dismissed": "v9.9.9"}, path
+            )
+            with mock.patch.object(
+                blip, "fetch_latest_release", return_value=("v9.9.9", "u")
+            ):
+                blip.check_for_update(force=True, cache_path=path)
+            self.assertEqual(blip._read_update_cache(path).get("dismissed"), "v9.9.9")
+
+            blip._write_update_cache(
+                {"checked_at": 1, "latest": "v9.9.9", "dismissed": "v9.9.9"}, path
+            )
+            with mock.patch.object(
+                blip, "fetch_latest_release", return_value=("v10.0.0", "u")
+            ):
+                blip.check_for_update(force=True, cache_path=path)
+            self.assertIsNone(blip._read_update_cache(path).get("dismissed"))
+
+
+class AutoPromptTest(UpdateTestCase):
+    BASE = {"update_available": True, "latest": "v9.9.9"}
+
+    def test_prompts_when_update_available(self) -> None:
+        self.assertTrue(
+            blip.should_auto_prompt_update(self.BASE, max_y=30, max_x=100)
+        )
+
+    def test_skips_when_prompted_testing_or_modal(self) -> None:
+        self.assertFalse(
+            blip.should_auto_prompt_update(self.BASE, True, max_y=30, max_x=100)
+        )
+        self.assertFalse(
+            blip.should_auto_prompt_update(self.BASE, testing=True, max_y=30, max_x=100)
+        )
+        self.assertFalse(
+            blip.should_auto_prompt_update(self.BASE, modal_open=True, max_y=30, max_x=100)
+        )
+        self.assertFalse(blip.should_auto_prompt_update(None, max_y=30, max_x=100))
+
+    def test_skips_dismissed_version(self) -> None:
+        self.assertFalse(
+            blip.should_auto_prompt_update(
+                {**self.BASE, "dismissed": "v9.9.9"}, max_y=30, max_x=100
+            )
+        )
+
+    def test_skips_when_modal_would_not_fit(self) -> None:
+        self.assertFalse(blip.should_auto_prompt_update(self.BASE, max_y=15, max_x=100))
+        self.assertFalse(blip.should_auto_prompt_update(self.BASE, max_y=30, max_x=50))
+
+    def test_skips_when_no_update(self) -> None:
+        self.assertFalse(
+            blip.should_auto_prompt_update(
+                {"update_available": False, "latest": "v9.9.9"}, max_y=30, max_x=100
+            )
+        )
+
+
+class ClipboardTest(UpdateTestCase):
+    class _Proc:
+        returncode = 0
+
+    def test_copy_uses_a_clipboard_tool(self) -> None:
+        with mock.patch.object(
+            blip.subprocess, "run", return_value=self._Proc()
+        ) as run:
+            self.assertTrue(blip.copy_to_clipboard("pip install -U blip-speedtest"))
+        self.assertTrue(run.called)
+
+    def test_copy_falls_back_when_tool_missing(self) -> None:
+        with mock.patch.object(blip.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertFalse(blip.copy_to_clipboard("x"))
+
+    def test_copy_fails_on_nonzero_exit(self) -> None:
+        proc = self._Proc()
+        proc.returncode = 1
+        with mock.patch.object(blip.subprocess, "run", return_value=proc):
+            self.assertFalse(blip.copy_to_clipboard("x"))
+
+    def test_open_url_uses_darwin_opener(self) -> None:
+        with mock.patch.object(blip.platform, "system", return_value="Darwin"):
+            with mock.patch.object(blip.subprocess, "Popen") as popen:
+                self.assertTrue(blip.open_url("https://example.com"))
+        self.assertEqual(popen.call_args[0][0], ["open", "https://example.com"])
+
+    def test_open_url_uses_linux_opener(self) -> None:
+        with mock.patch.object(blip.platform, "system", return_value="Linux"):
+            with mock.patch.object(blip.subprocess, "Popen") as popen:
+                self.assertTrue(blip.open_url("https://example.com"))
+        self.assertEqual(popen.call_args[0][0], ["xdg-open", "https://example.com"])
+
+    def test_open_url_handles_missing_opener(self) -> None:
+        with mock.patch.object(blip.subprocess, "Popen", side_effect=OSError):
+            self.assertFalse(blip.open_url("https://example.com"))
+
+
 if __name__ == "__main__":
     unittest.main()

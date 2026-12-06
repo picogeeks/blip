@@ -149,14 +149,19 @@ Homebrew and AUR are still planned. Until they land, use the [one-line installer
 ### Updating blip
 
 `blip` checks GitHub Releases for a newer stable version in the background and
-shows a badge in the TUI when one is available. Press `U` to see the upgrade
-command for your install method. The result is cached for 24 hours; `blip`
-never downloads or replaces anything on its own. Source checkouts skip the
-automatic check; use `blip --check-update` there.
+shows a badge in the TUI when one is available. A popup opens once for a new
+version; press `C` to copy the upgrade command, `Enter` to open the release
+notes, or `M` to stop reminding you about that release. Press `U` any time to
+bring the popup back. The result is cached for 24 hours; `blip` never downloads
+or replaces anything on its own. Source checkouts skip the automatic check; use
+`blip --check-update` there.
 
 ```bash
 # Check from the CLI (scripts, cron, CI)
 blip --check-update
+
+# Check and copy the upgrade command to the clipboard
+blip --check-update --copy
 
 # Machine-readable
 blip --check-update --json
@@ -305,6 +310,9 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | `Enter` | Open run details modal (`Esc`, `Enter`, `Q`, or `C` to close; `←`/`→` or `↑`/`↓` to step runs) |
 | `Esc` | Cancel a running test (also closes a modal) |
 | `U` | Show the upgrade command when a newer release is available |
+| `C` | Copy the upgrade command to the clipboard (update popup) |
+| `Enter` | Open the release notes page (update popup) |
+| `M` | Stop reminding about the current release (update popup) |
 | `P` | Toggle Privacy Mode |
 | `D` | Delete the selected run from SQLite history |
 | `Q` | Quit `blip` |
@@ -315,6 +323,7 @@ History queries return `total_runs`, `shown_runs`, aggregate `stats` (average an
 | :--- | :--- | :--- |
 | `-v`, `--version` | — | Show `blip` version and exit |
 | `--check-update` | `False` | Check GitHub Releases for a newer version and exit |
+| `-c`, `--copy` | `False` | Copy the upgrade command to the clipboard (implies `--check-update`) |
 | `--no-update-check` | `False` | Skip the passive update notice for this run |
 | `--doctor` | `False` | Diagnose Python, terminal, TLS, DNS, endpoint, SQLite, and config; exit |
 | `--offline` | `False` | Skip network checks in `--doctor` |

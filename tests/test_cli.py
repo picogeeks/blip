@@ -51,6 +51,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         for flag in (
             "--check-update",
+            "--copy",
             "--no-update-check",
             "--doctor",
             "--offline",
@@ -59,6 +60,26 @@ class CliTest(unittest.TestCase):
             "--no-unicode",
         ):
             self.assertIn(flag, result.stdout)
+
+    def test_check_update_copy_flag_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Empty PATH makes clipboard tools unresolvable, so copying fails
+            # deterministically without touching the real clipboard.
+            result = run_cli(
+                "--check-update",
+                "--copy",
+                "--json",
+                env={
+                    "BLIP_UPDATE_FAKE_LATEST": "v9.9.9",
+                    "BLIP_UPDATE_FAKE_CHANNEL": "pipx",
+                    "PATH": tmp,
+                },
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertIn("copied", payload)
+        self.assertFalse(payload["copied"])
+        self.assertEqual(payload["upgrade_command"], "pipx upgrade blip-speedtest")
 
     def test_empty_history_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

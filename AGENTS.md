@@ -111,13 +111,26 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   `/releases/latest` redirect (the REST API is only a fallback, to avoid its
   unauthenticated rate limit). Result is cached as
   `{"checked_at", "latest", "url"}`, written atomically (`tmp` + `os.replace`).
+  An optional `dismissed` key records the last release the user muted with `M`;
+  it is carried forward only while it still matches `latest`.
 - Default cache TTL is 24h. `BLIP_UPDATE_INTERVAL` overrides it (`30s`, `15m`,
   `24h`, `7d`, or raw seconds; `0` = every launch). `BLIP_NO_UPDATE_CHECK=1` or
   `--no-update-check` disables it. `BLIP_UPDATE_FAKE_LATEST` /
   `BLIP_UPDATE_FAKE_CHANNEL` are dev-only overrides that bypass the cache.
-- The app **notifies only**. It never downloads or replaces itself; the `U`
-  modal / `--check-update` print the upgrade command for the detected channel
-  (`detect_install_channel()` → `upgrade_command()`).
+- The TUI opens the update popup automatically once per version when a newer
+  release is detected (`should_auto_prompt_update()` gates on test/modal state,
+  dismissal, and terminal size; it is deferred, never shown mid-test). Popup
+  keys: `C` copies the upgrade command (`copy_to_clipboard()`), `Enter` opens the
+  release page (`open_url()`), `M` mutes the version, `Esc` closes. `U` reopens
+  it manually.
+- The app **notifies only**. It never downloads or replaces itself; the popup
+  and `--check-update` print the upgrade command for the detected channel
+  (`detect_install_channel()` → `upgrade_command()`). `--check-update --copy`
+  (bare `-c`/`--copy` implies the check) copies that command; `--json` stays
+  valid and gains a `copied` field only when `--copy` is passed.
+- Clipboard and browser helpers use `subprocess` only (no new imports) and fail
+  soft: `copy_to_clipboard()` tries `pbcopy`/`wl-copy`/`xclip`/`xsel`, and
+  `open_url()` uses `open`/`xdg-open`.
 - Passive CLI notices read the cache only (`check_for_update(network=False)`)
   and go to stderr, so `--json` output stays machine-clean.
 - Automatic checks are skipped for `source` installs (`auto_update_check_enabled()`)
@@ -164,7 +177,7 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   - `Enter`: Open run details modal (`Esc`, `Enter`, `Q`, `C` to close)
   - `↑` / `↓`: Browse history rows (`←` / `→` also step runs inside modal)
   - `Esc`: Cancel a running test (`SpeedTestRunner.cancel()`); also closes modals
-  - `U`: Open the update modal (or report "up to date" / "check unavailable")
+  - `U`: Open the update modal (or report "up to date" / "check unavailable"). The modal auto-opens once per version; inside it `C` copies the upgrade command, `Enter` opens the release page, `M` mutes the version, and `Esc` closes.
   - `P`: Toggle Privacy Mode
   - `D`: Delete selected run from SQLite
   - `Q`: Quit application
@@ -178,7 +191,7 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
   - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports, and verify CLI modes (`--history`, `--json`) against an isolated temp DB when touched.
 - **Update Checker Tests Must Be Offline:**
   - `tests/test_update.py` must never hit the network or write `~/.blip/update.json`. Pass an isolated `cache_path` (temp dir) and stub `blip.http.client.HTTPSConnection` for fetch tests. Run `python3 -m unittest discover -s tests`.
-  - Never make `blip` download or execute an installer to upgrade itself; `U` and `--check-update` only print the channel-appropriate command.
+  - Never make `blip` download or execute an installer to upgrade itself; the popup, `--check-update`, and `--copy` only show or copy the channel-appropriate command. Clipboard/browser helpers must be mocked in tests (no real clipboard or browser).
 - **Test Suite Layout & Isolation:**
   - `tests/test_helpers.py` (glyphs, bars, colo/IATA, interface parsing), `tests/test_config.py` (load + precedence), `tests/test_history.py` (temp SQLite + migrations), `tests/test_cli.py` (subprocess smoke with temp DB), and `tests/test_update.py`.
   - Every test must use a temp DB/config (`BLIP_CONFIG`, `--db`, or explicit paths) and must not touch `~/.blip/history.db`, `~/.blip/config.json`, or the live update cache.

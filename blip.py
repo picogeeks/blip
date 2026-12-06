@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 DB_PATH = Path.home() / ".blip" / "history.db"
 
 UNICODE_LOGO_DOTS = ("·", "▪", "■", "▪")
@@ -635,6 +635,7 @@ def check_for_update(
             "checked_at": now,
             "stale": False,
             "cached": False,
+            "dismissed": None,
             "error": None,
         }
 
@@ -646,7 +647,11 @@ def check_for_update(
         result = fetch_latest_release()
         if result is not None:
             tag, url = result
+            # Keep a dismissal only while it still points at the newest release.
+            dismissed = cached.get("dismissed") if cached else None
             cached = {"checked_at": now, "latest": tag, "url": url}
+            if dismissed and dismissed == tag:
+                cached["dismissed"] = dismissed
             _write_update_cache(cached, cache_path)
             fetched = True
 
@@ -658,6 +663,7 @@ def check_for_update(
         "checked_at": None,
         "stale": False,
         "cached": False,
+        "dismissed": None,
         "error": None,
     }
     if cached:
@@ -667,6 +673,7 @@ def check_for_update(
         info["update_available"] = is_newer(cached["latest"], VERSION)
         info["cached"] = not fetched
         info["stale"] = bool(not fetched and not fresh)
+        info["dismissed"] = cached.get("dismissed")
     if network and not fetched and (force or not fresh):
         info["error"] = "could not reach github.com"
     return info
@@ -713,6 +720,91 @@ def update_badge_text(info: dict | None) -> str:
     if info and info.get("update_available") and info.get("latest"):
         return f"↑ {info['latest']} available · [U] upgrade"
     return ""
+
+
+def should_auto_prompt_update(
+    info: dict | None,
+    prompted: bool = False,
+    *,
+    testing: bool = False,
+    modal_open: bool = False,
+    max_y: int = 0,
+    max_x: int = 0,
+) -> bool:
+    """Decide whether the TUI should auto-open the update popup.
+
+    Only fires once per session, never during a test or while another modal is
+    up, skips versions the user muted, and requires the modal to fit.
+    """
+    if prompted or testing or modal_open:
+        return False
+    if not (info and info.get("update_available") and info.get("latest")):
+        return False
+    if info.get("latest") == info.get("dismissed"):
+        return False
+    if max_y < 16 or min(76, max_x - 6) < 48:
+        return False
+    return True
+
+
+CLIPBOARD_COMMANDS = (
+    ("pbcopy",),
+    ("wl-copy",),
+    ("xclip", "-selection", "clipboard"),
+    ("xsel", "--clipboard", "--input"),
+)
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """Copy text to the system clipboard, returning True on success.
+
+    Tries the platform clipboard tools in order without a shell; missing tools
+    and failures are skipped so this never raises or blocks the UI.
+    """
+    for cmd in CLIPBOARD_COMMANDS:
+        try:
+            proc = subprocess.run(
+                list(cmd),
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            return True
+    return False
+
+
+def open_url(url: str) -> bool:
+    """Open a URL in the default browser without blocking the caller."""
+    opener = "open" if platform.system() == "Darwin" else "xdg-open"
+    try:
+        subprocess.Popen(
+            [opener, url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def dismiss_update_version(version: str, cache_path: Path = UPDATE_CACHE_PATH) -> None:
+    """Persist that the user does not want to be reminded about `version`.
+
+    Writes into the existing update cache so the automatic popup stays quiet
+    across launches until a newer release appears.
+    """
+    if not version:
+        return
+    cached = _read_update_cache(cache_path) or {}
+    cached.setdefault("latest", version)
+    cached.setdefault("checked_at", int(time.time()))
+    cached["dismissed"] = version
+    _write_update_cache(cached, cache_path)
 
 
 CONFIG_PATH = Path.home() / ".blip" / "config.json"
@@ -1269,6 +1361,7 @@ class BlipTUI(SpeedTestRunner):
         self.privacy_mode = privacy_mode
         self.detail_modal_open = False
         self.update_modal_open = False
+        self.update_prompted = False
         self.update_info: dict | None = None
         self.size_preset_idx = size_preset_idx
         self.anim_tick = 0
@@ -1613,8 +1706,72 @@ class BlipTUI(SpeedTestRunner):
                 self.put(y, mx + 2, line, curses.color_pair(self.C_WHITE), inner_w)
                 y += 1
 
-        self.put(ctrl_y, mx + 2, "[Esc/Enter]", curses.color_pair(self.C_WHITE) | curses.A_BOLD)
-        self.put(ctrl_y, mx + 13, "Close", curses.color_pair(self.C_MUTED))
+        controls = [
+            ("[C]", "Copy", self.C_ACCENT),
+            ("[Enter]", "Open notes", self.C_ACCENT),
+            ("[Esc]", "Close", self.C_WHITE),
+            ("[M]", "Don't remind", self.C_WARN),
+        ]
+        cx = mx + 2
+        for k_txt, d_txt, k_col in controls:
+            if cx + len(k_txt) + len(d_txt) + 2 > mx + modal_w - 2:
+                break
+            self.put(ctrl_y, cx, k_txt, curses.color_pair(k_col) | curses.A_BOLD)
+            cx += len(k_txt) + 1
+            self.put(ctrl_y, cx, d_txt, curses.color_pair(self.C_MUTED))
+            cx += len(d_txt) + 2
+
+    def _maybe_auto_prompt_update(self, max_y: int, max_x: int) -> None:
+        """Open the update modal once when a newer release is first detected.
+
+        Deferred while a test or another modal is active, skipped for muted
+        versions, and only shown when the modal would actually fit.
+        """
+        with self.state_lock:
+            if not should_auto_prompt_update(
+                self.update_info,
+                self.update_prompted,
+                testing=self.is_testing,
+                modal_open=self.update_modal_open or self.detail_modal_open,
+                max_y=max_y,
+                max_x=max_x,
+            ):
+                return
+            self.update_prompted = True
+            self.update_modal_open = True
+
+    def _copy_update_command(self) -> None:
+        """Copy the detected channel's upgrade command to the clipboard."""
+        command = upgrade_command(detect_install_channel())
+        ok = copy_to_clipboard(command)
+        with self.state_lock:
+            self.status = (
+                "Upgrade command copied to clipboard."
+                if ok
+                else "Clipboard unavailable — copy the command shown above."
+            )
+
+    def _open_update_url(self) -> None:
+        """Open the release notes page in the default browser."""
+        info = self.update_info or {}
+        url = str(info.get("url") or f"{RELEASES_URL}/latest")
+        ok = open_url(url)
+        with self.state_lock:
+            self.status = (
+                f"Opened release notes: {url}" if ok else "Could not open a browser."
+            )
+
+    def _dismiss_update(self) -> None:
+        """Mute reminders for the current release and close the modal."""
+        info = self.update_info or {}
+        latest = info.get("latest")
+        if latest:
+            dismiss_update_version(str(latest))
+            with self.state_lock:
+                if self.update_info is not None:
+                    self.update_info["dismissed"] = latest
+                self.status = f"Muted reminders for {latest}."
+        self.update_modal_open = False
 
     def _handle_resize(self) -> None:
         """Drains burst KEY_RESIZE events from tmux pane zoom and forces a clean repaint."""
@@ -1674,6 +1831,8 @@ class BlipTUI(SpeedTestRunner):
                 )
             self.stdscr.refresh()
             return
+
+        self._maybe_auto_prompt_update(max_y, max_x)
 
         with self.state_lock:
             status = self.status
@@ -2047,8 +2206,14 @@ class BlipTUI(SpeedTestRunner):
 
             # Modal-specific controls when the update popup is open
             if self.update_modal_open:
-                if key in (27, 10, 13, curses.KEY_ENTER, ord("q"), ord("Q"), ord("c"), ord("C")):
+                if key in (27, ord("q"), ord("Q")):
                     self.update_modal_open = False
+                elif key in (ord("c"), ord("C")):
+                    self._copy_update_command()
+                elif key in (ord("m"), ord("M")):
+                    self._dismiss_update()
+                elif key in (10, 13, curses.KEY_ENTER):
+                    self._open_update_url()
                 continue
 
             # Modal-specific controls when details popup is open
@@ -2463,34 +2628,37 @@ def _print_update_hint() -> None:
         )
 
 
-def run_cli_check_update(as_json: bool, no_color: bool) -> int:
-    """Prints update status for --check-update and returns an exit code."""
+def run_cli_check_update(as_json: bool, no_color: bool, copy: bool = False) -> int:
+    """Prints update status for --check-update and returns an exit code.
+
+    With copy=True the channel's upgrade command is also placed on the system
+    clipboard; machine-readable JSON stays valid either way.
+    """
     info = check_for_update(force=True)
     channel = detect_install_channel()
     command = upgrade_command(channel)
+    latest = info.get("latest")
+    copied = copy_to_clipboard(command) if (copy and latest) else False
 
     if as_json:
-        print(
-            json.dumps(
-                {
-                    "installed": info["installed"],
-                    "latest": info.get("latest"),
-                    "update_available": bool(info.get("update_available")),
-                    "url": info.get("url"),
-                    "channel": channel,
-                    "upgrade_command": command,
-                    "stale": bool(info.get("stale")),
-                    "error": info.get("error"),
-                },
-                indent=2,
-            )
-        )
-        return 0 if info.get("latest") else 1
+        payload = {
+            "installed": info["installed"],
+            "latest": latest,
+            "update_available": bool(info.get("update_available")),
+            "url": info.get("url"),
+            "channel": channel,
+            "upgrade_command": command,
+            "stale": bool(info.get("stale")),
+            "error": info.get("error"),
+        }
+        if copy:
+            payload["copied"] = copied
+        print(json.dumps(payload, indent=2))
+        return 0 if latest else 1
 
     is_tty = sys.stdout.isatty()
     use_color = is_tty and not no_color and not os.environ.get("NO_COLOR")
     out = CliPrinter(use_color=use_color, is_tty=is_tty)
-    latest = info.get("latest")
     if not latest:
         print(out.style("Could not check for updates.", "warn", "bold"))
         print(out.style(f"  See {RELEASES_URL}/latest", "muted"))
@@ -2503,6 +2671,11 @@ def run_cli_check_update(as_json: bool, no_color: bool) -> int:
         print(out.style(f"  Upgrade : {command}", "white", "bold"))
     else:
         print(out.style(f"blip v{VERSION} is up to date (latest {latest})", "down", "bold"))
+    if copy:
+        if copied:
+            print(out.style("  Copied upgrade command to clipboard.", "down"))
+        else:
+            print(out.style("  Clipboard unavailable; copy the command above.", "warn"))
     if info.get("stale"):
         print(out.style("  (cached result; github.com was unreachable)", "muted"))
     return 0
@@ -2854,6 +3027,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "  blip --history              Show recent 20 runs from history.db\n"
             "  blip --history 0 --json     Dump all saved runs as JSON\n"
             "  blip --check-update         Check GitHub Releases for a newer version\n"
+            "  blip --check-update --copy  Check and copy the upgrade command\n"
             "  blip --doctor               Diagnose the environment and connectivity\n"
         ),
     )
@@ -2867,6 +3041,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--check-update",
         action="store_true",
         help="Check GitHub Releases for a newer version and exit",
+    )
+    parser.add_argument(
+        "-c",
+        "--copy",
+        action="store_true",
+        help="Copy the upgrade command to the clipboard (implies --check-update)",
     )
     parser.add_argument(
         "--doctor",
@@ -2998,8 +3178,10 @@ def main() -> None:
             )
         )
 
-    if args.check_update:
-        raise SystemExit(run_cli_check_update(as_json=args.json, no_color=no_color))
+    if args.check_update or args.copy:
+        raise SystemExit(
+            run_cli_check_update(as_json=args.json, no_color=no_color, copy=args.copy)
+        )
 
     if args.history is not None:
         raise SystemExit(
