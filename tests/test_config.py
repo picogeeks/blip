@@ -83,16 +83,40 @@ class ConfigLoadTest(unittest.TestCase):
 
 
 class ResolveSettingsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._saved_no_unicode = os.environ.pop("BLIP_NO_UNICODE", None)
+
     def tearDown(self) -> None:
         os.environ.pop("BLIP_NO_UNICODE", None)
+        if self._saved_no_unicode is not None:
+            os.environ["BLIP_NO_UNICODE"] = self._saved_no_unicode
 
     def test_defaults(self) -> None:
-        settings = blip.resolve_settings(namespace(), {})
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=True):
+            settings = blip.resolve_settings(namespace(), {})
         self.assertEqual(settings["size"], 25)
         self.assertEqual(settings["db"], blip.DB_PATH)
         self.assertFalse(settings["privacy"])
         self.assertFalse(settings["no_color"])
         self.assertTrue(settings["unicode"])
+
+    def test_unicode_auto_detection(self) -> None:
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=False):
+            self.assertFalse(blip.resolve_settings(namespace(), {})["unicode"])
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=True):
+            self.assertTrue(blip.resolve_settings(namespace(), {})["unicode"])
+
+    def test_explicit_unicode_overrides_auto_detection(self) -> None:
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=False):
+            self.assertTrue(blip.resolve_settings(namespace(unicode=True), {})["unicode"])
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=True):
+            self.assertFalse(blip.resolve_settings(namespace(unicode=False), {})["unicode"])
+
+    def test_config_unicode_overrides_auto_detection(self) -> None:
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=False):
+            self.assertTrue(blip.resolve_settings(namespace(), {"unicode": True})["unicode"])
+        with mock.patch.object(blip, "terminal_supports_unicode", return_value=True):
+            self.assertFalse(blip.resolve_settings(namespace(), {"unicode": False})["unicode"])
 
     def test_config_values(self) -> None:
         config = {"size": 100, "privacy": True, "color": False, "unicode": False, "db": "~/x.db"}
@@ -115,6 +139,7 @@ class ResolveSettingsTest(unittest.TestCase):
     def test_env_disables_unicode_but_cli_can_force_it(self) -> None:
         with mock.patch.dict(os.environ, {"BLIP_NO_UNICODE": "1"}):
             self.assertFalse(blip.resolve_settings(namespace(), {})["unicode"])
+            self.assertFalse(blip.resolve_settings(namespace(), {"unicode": True})["unicode"])
             self.assertTrue(blip.resolve_settings(namespace(unicode=True), {})["unicode"])
 
     def test_color_flag_can_override_config(self) -> None:

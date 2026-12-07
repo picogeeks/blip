@@ -38,6 +38,9 @@ jobs:
       - name: Enforce stdlib-only imports
         run: python scripts/check_stdlib_only.py
 
+      - name: Check generated installer logo
+        run: python scripts/sync_install_logo.py --check
+
       - name: SSL context loads system roots
         run: |
           python - <<'PY'

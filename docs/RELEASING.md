@@ -87,7 +87,8 @@ console command is `blip`, and the package requires Python 3.10+.
 
 ## Release checklist
 
-1. Make sure `CI` is green on `main`.
+1. Make sure `CI` is green on `main` and the installer logo is in sync
+   (`python scripts/sync_install_logo.py --check`).
 2. Bump `VERSION` in `blip.py` (for example `0.1.0` → `0.2.0`).
 3. Commit the version bump:
 
@@ -239,6 +240,7 @@ versa.
 | PyInstaller version | `PYINSTALLER_VERSION` in `.github/workflows/release.yml` and `requirements-dev.txt` |
 | Build flags | `scripts/build_macos_binary.sh`, `scripts/build_linux_binary.sh` |
 | Release asset names | `scripts/build_*.sh`, `install.sh`, `.github/workflows/release.yml` |
+| Installer banner | `LOGO_UNICODE` / `LOGO_ASCII` in `blip.py`; regenerate with `scripts/sync_install_logo.py` |
 | Installer behavior | `install.sh` |
 | Package metadata | `pyproject.toml` |
 | PyPI publishing | `publish-pypi` in `.github/workflows/release.yml` |

@@ -38,7 +38,9 @@
 - **Update Badge:** When a newer release is known, a right-aligned `↑ vX.Y.Z available · [U] upgrade` badge renders on `y=6` in `C_WARN | A_BOLD`. It is skipped when the terminal is too narrow. It never overlaps the signature; keep the `margin + 30` guard.
 
 ### ASCII Fallback
-- `--no-unicode` (or `BLIP_NO_UNICODE=1`) switches boxes, bars, sparklines, arrows, the wordmark, and decorative glyphs to ASCII. `--unicode` forces Unicode back on.
+- **Two logo designs only.** `LOGO_UNICODE` and `LOGO_ASCII` in `blip.py` are the single authoring source; `build_logo_lines()` renders both for the TUI, `--run`, and `--history`. Do not add another logo or a second fallback art. `scripts/sync_install_logo.py` generates the installer banner from these same constants, and CI runs it with `--check`; never hand-edit the generated block in `install.sh`.
+- `--no-unicode` (or `BLIP_NO_UNICODE=1`) switches boxes, bars, sparklines, arrows, the wordmark, and decorative glyphs to ASCII. `--unicode` forces Unicode back on. `install.sh` accepts the same two flags and env var.
+- Without an explicit flag/config value, `terminal_supports_unicode()` chooses: `TERM=dumb` → ASCII; stdout encoding cannot encode the block glyphs → ASCII; otherwise → Unicode. Do not reintroduce locale guessing (`LANG=C` alone must not force ASCII).
 - `set_unicode()` must run once in `main()` before drawing; it updates `LOGO_DOTS`, `PULSE_BARS`, and `SPARK_BARS`. `put()` and `CliPrinter.style()` translate decorative characters through `to_ascii()`.
 - When a glyph's width feeds layout math (heart, lock), use `g("heart")` / `g("lock")` so offsets are computed from the actual ASCII or Unicode string. Do not hard-code signature offsets.
 - Keep the ASCII wordmark at ≤22 columns so `info_x = margin + 24` remains valid.
@@ -188,12 +190,13 @@ All box borders use rounded Unicode box-drawing characters (`╭─╮│╰─�
 - **Never Launch Full TUI in Non-Interactive Shells:** Do **not** execute `python3 blip.py` directly in a headless/non-TTY agent subshell—`curses.wrapper()` will either fail with `setupterm: could not find terminal` or block indefinitely waiting on `getch()`.
 - **Mandatory Syntax & Logic Verification:**
   - Always run `python3 -m py_compile blip.py` after any edit.
+  - After changing logo templates or `install.sh` branding, run `python3 scripts/sync_install_logo.py --check`.
   - Test pure functions and helpers (`parse_colo_info`, `format_edge_node`, `HistoryStore`, `_render_thick_bar`, `split_legacy_iface_vpn`, `_detect_local_interface`) via `python3 -c "..."` imports, and verify CLI modes (`--history`, `--json`) against an isolated temp DB when touched.
 - **Update Checker Tests Must Be Offline:**
   - `tests/test_update.py` must never hit the network or write `~/.blip/update.json`. Pass an isolated `cache_path` (temp dir) and stub `blip.http.client.HTTPSConnection` for fetch tests. Run `python3 -m unittest discover -s tests`.
   - Never make `blip` download or execute an installer to upgrade itself; the popup, `--check-update`, and `--copy` only show or copy the channel-appropriate command. Clipboard/browser helpers must be mocked in tests (no real clipboard or browser).
 - **Test Suite Layout & Isolation:**
-  - `tests/test_helpers.py` (glyphs, bars, colo/IATA, interface parsing), `tests/test_config.py` (load + precedence), `tests/test_history.py` (temp SQLite + migrations), `tests/test_cli.py` (subprocess smoke with temp DB), and `tests/test_update.py`.
+  - `tests/test_helpers.py` (glyphs, bars, colo/IATA, interface parsing), `tests/test_config.py` (load + precedence), `tests/test_history.py` (temp SQLite + migrations), `tests/test_cli.py` (subprocess smoke with temp DB), `tests/test_installer.py` (installer logo/flags with fake `uname`), and `tests/test_update.py`.
   - Every test must use a temp DB/config (`BLIP_CONFIG`, `--db`, or explicit paths) and must not touch `~/.blip/history.db`, `~/.blip/config.json`, or the live update cache.
   - The CLI subprocess tests clear `BLIP_*`/`NO_COLOR` from the inherited environment before running.
 - **ASCII & Cancellation Guardrails:**

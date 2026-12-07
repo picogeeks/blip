@@ -116,7 +116,12 @@ curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh
 
 # Preview the detected platform and URLs
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash -s -- --dry-run
+
+# Force the ASCII fallback banner (or --unicode to force the block banner)
+curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash -s -- --no-unicode
 ```
+
+The installer chooses the block logo by default and only falls back to ASCII when you pass `--no-unicode` / set `BLIP_NO_UNICODE=1`, or when the terminal reports `TERM=dumb`. It no longer treats a non-UTF-8 locale as proof that the terminal cannot render Unicode.
 
 | Platform | Architectures | Requirements |
 | :--- | :--- | :--- |
@@ -399,10 +404,10 @@ Optional defaults live in `~/.blip/config.json` (override the path with `BLIP_CO
 }
 ```
 
-- Precedence is **CLI flag > environment variable > config file > built-in default**.
+- Precedence is **CLI flag > environment variable > config file > terminal auto-detection > built-in default**.
 - `size` must be `25`, `50`, or `100`; `update_interval` accepts seconds or `30s`/`15m`/`24h`/`7d`.
 - Unknown or invalid keys are reported on stderr and ignored, so a bad config never stops `blip` from running.
-- Set `BLIP_NO_UNICODE=1` for ASCII-only output in terminals without Unicode support.
+- Omitting `unicode` lets `blip` auto-detect (`TERM=dumb` or a stdout encoding that cannot represent the block glyphs → ASCII). Set `unicode` to `true`/`false` to force a mode. `BLIP_NO_UNICODE=1` also forces ASCII.
 - `--no-privacy`, `--color`, and `--unicode` override config values for a single run.
 
 ---
@@ -415,7 +420,7 @@ Start with `blip --doctor`; it checks the runtime, TLS roots, DNS, endpoint reac
 | :--- | :--- |
 | `blip: command not found` | Add the install directory to `PATH`: `export PATH="$HOME/.local/bin:$PATH"`, then restart your shell. |
 | `Terminal window too small` | Resize to at least **82×27** characters, or zoom out the terminal font. |
-| Boxes or bars render as `?` or mojibake | Use `blip --no-unicode` or set `BLIP_NO_UNICODE=1`. |
+| Boxes or bars render as `?` or mojibake | Use `blip --no-unicode` / `install.sh --no-unicode`, or set `BLIP_NO_UNICODE=1`. |
 | macOS blocks the binary | Remove the quarantine flag: `xattr -d com.apple.quarantine "$(command -v blip)"`. |
 | `unsupported ... architecture` or musl Linux | Use PyPI: `pipx install blip-speedtest`, or [run from source](#from-source). |
 | TLS certificate errors | Point `blip` at your trust store: `SSL_CERT_FILE=/etc/ssl/cert.pem blip --run`. |

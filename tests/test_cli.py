@@ -124,6 +124,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.isascii(), result.stdout)
 
+    def test_auto_ascii_when_stdout_cannot_encode_unicode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_cli(
+                "--history",
+                "1",
+                "--db",
+                str(Path(tmp) / "h.db"),
+                env={"PYTHONIOENCODING": "ascii"},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.isascii(), result.stdout)
+
+    def test_auto_ascii_on_dumb_terminal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_cli(
+                "--history",
+                "1",
+                "--db",
+                str(Path(tmp) / "h.db"),
+                env={"TERM": "dumb"},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.isascii(), result.stdout)
+
     def test_config_privacy_and_cli_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config.json"

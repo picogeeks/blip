@@ -1,8 +1,10 @@
 """Tests for pure helpers, glyph modes, and interface normalization."""
 
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -44,6 +46,13 @@ class UnicodeModeTest(unittest.TestCase):
         self.assertEqual(len(bar), 10)
         self.assertTrue(set(bar) <= set("█░▏▎▍▌▋▊▉ "))
 
+    def test_logo_templates_are_the_single_source(self) -> None:
+        self.assertEqual(len(blip.LOGO_UNICODE), 5)
+        self.assertEqual(len(blip.LOGO_ASCII), 5)
+        self.assertIn("{dot}", blip.LOGO_UNICODE[0])
+        self.assertIn("{dot}", blip.LOGO_ASCII[0])
+        self.assertTrue(all(line.isascii() for line in blip.LOGO_ASCII))
+
     def test_translation_and_glyphs(self) -> None:
         blip.set_unicode(False)
         self.assertEqual(blip.to_ascii("╭─╮│•↑↓♥"), "+-+||^v<3")
@@ -53,6 +62,33 @@ class UnicodeModeTest(unittest.TestCase):
         blip.set_unicode(True)
         self.assertEqual(blip.to_ascii("↑"), "↑")
         self.assertEqual(blip.g("heart"), "♥")
+
+
+class TerminalSupportTest(unittest.TestCase):
+    def test_dumb_terminal_falls_back_to_ascii(self) -> None:
+        with mock.patch.dict(os.environ, {"TERM": "dumb"}, clear=True):
+            self.assertFalse(blip.terminal_supports_unicode())
+
+    def test_ascii_stdout_falls_back_to_ascii(self) -> None:
+        stream = mock.Mock()
+        stream.encoding = "ascii"
+        with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True):
+            with mock.patch.object(blip.sys, "stdout", stream):
+                self.assertFalse(blip.terminal_supports_unicode())
+
+    def test_utf8_stdout_supports_unicode(self) -> None:
+        stream = mock.Mock()
+        stream.encoding = "utf-8"
+        with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True):
+            with mock.patch.object(blip.sys, "stdout", stream):
+                self.assertTrue(blip.terminal_supports_unicode())
+
+    def test_unknown_encoding_defaults_to_unicode(self) -> None:
+        stream = mock.Mock()
+        stream.encoding = None
+        with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True):
+            with mock.patch.object(blip.sys, "stdout", stream):
+                self.assertTrue(blip.terminal_supports_unicode())
 
 
 class ColoTest(unittest.TestCase):

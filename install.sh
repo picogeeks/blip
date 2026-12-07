@@ -7,6 +7,7 @@
 #   BLIP_VERSION       latest (default) or a release tag such as v0.1.0
 #   BLIP_INSTALL_DIR   installation directory (default: ~/.local/bin)
 #   BLIP_REPO          GitHub repository (default: picogeeks/blip)
+#   BLIP_NO_UNICODE    set to 1/true/yes/on to force the ASCII fallback
 #   NO_COLOR           disable ANSI colours when set
 #
 # This script is intentionally bash 3.2 compatible because macOS ships bash 3.2.
@@ -19,6 +20,7 @@ INSTALL_DIR="${BLIP_INSTALL_DIR:-${XDG_BIN_HOME:-${HOME:-}/.local/bin}}"
 PROG="blip"
 DRY_RUN=0
 UNINSTALL=0
+UNICODE_MODE="auto"
 
 say() {
     printf '%s\n' "$*"
@@ -57,30 +59,20 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
     C_WHITE="$(printf '\033[38;5;255m')"
 fi
 
-UNICODE=0
-case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
-        UNICODE=1
-        ;;
-esac
-# macOS terminals are UTF-8 by default even when the locale is unset.
-if [ "$UNICODE" -eq 0 ] && [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
-    UNICODE=1
-fi
-
-if [ "$UNICODE" -eq 1 ]; then
-    SYM_ARROW='→'
-    SYM_OK='✓'
-    SYM_DOT='●'
-    SYM_HEART='♥'
-    SYM_WARN='!'
-else
-    SYM_ARROW='->'
-    SYM_OK='ok'
-    SYM_DOT='*'
-    SYM_HEART='<3'
-    SYM_WARN='!'
-fi
+# Logo lines are generated from blip.py by scripts/sync_install_logo.py.
+# Do not edit this block by hand.
+# BEGIN GENERATED LOGO (source: blip.py; run scripts/sync_install_logo.py)
+BLIP_LOGO_UNICODE_HEAD='██╗     ██╗ '
+BLIP_LOGO_UNICODE_REST='██║     ██║██╗██████╗
+██████╗ ██║██║██╔══██╗
+██████╔╝██║██║██████╔╝
+╚═════╝ ╚═╝╚═╝██╔═══╝'
+BLIP_LOGO_ASCII_HEAD=' _     _ _      '
+BLIP_LOGO_ASCII_REST='| |__ | (_)_ __
+| '\''_ \| | | '\''_ \
+| |_) | | | |_) |
+|_.__/|_|_| .__/'
+# END GENERATED LOGO
 
 paint() {
     # paint <ansi-code> <text...>
@@ -104,18 +96,14 @@ heading() { paint "$C_BOLD$C_ACCENT" "$@"; }
 
 print_logo() {
     if [ "$UNICODE" -eq 1 ]; then
-        printf '%s %s\n' "$(white '██╗     ██╗')" "$(accent "$SYM_DOT")"
-        printf '%s\n' "$(white '██║     ██║██╗██████╗')"
-        printf '%s\n' "$(white '██████╗ ██║██║██╔══██╗')"
-        printf '%s\n' "$(white '██████╔╝██║██║██████╔╝')"
-        printf '%s\n' "$(white '╚═════╝ ╚═╝╚═╝██╔═══╝')"
+        logo_head="$BLIP_LOGO_UNICODE_HEAD"
+        logo_rest="$BLIP_LOGO_UNICODE_REST"
     else
-        printf '%s %s\n' "$(white '  ____  _     ___ ____')" "$(accent "$SYM_DOT")"
-        printf '%s\n' "$(white " | __ )| |   |_ _|  _ \\")"
-        printf '%s\n' "$(white " |  _ \\| |    | || |_) |")"
-        printf '%s\n' "$(white ' | |_) | |___ | ||  __/')"
-        printf '%s\n' "$(white ' |____/|_____|___|_|')"
+        logo_head="$BLIP_LOGO_ASCII_HEAD"
+        logo_rest="$BLIP_LOGO_ASCII_REST"
     fi
+    printf '%s%s\n' "$(white "$logo_head")" "$(accent "$SYM_DOT")"
+    printf '%s\n' "$(white "$logo_rest")"
     printf '%s%s%s %s %s\n' \
         "$C_MUTED" 'made with' "$C_RESET" \
         "$(warn "$SYM_HEART")" \
@@ -190,11 +178,14 @@ Options:
   -h, --help     Show this help and exit
   --dry-run      Print the detected platform and download URLs
   --uninstall    Remove the installed blip binary
+  --unicode      Force the Unicode block logo and glyphs
+  --no-unicode   Use the ASCII fallback logo and glyphs
 
 Environment:
   BLIP_VERSION       latest (default) or a release tag such as v0.1.0
   BLIP_INSTALL_DIR   installation directory (default: ~/.local/bin)
   BLIP_REPO          GitHub repository (default: picogeeks/blip)
+  BLIP_NO_UNICODE    set to 1/true/yes/on to force the ASCII fallback
   NO_COLOR           disable ANSI colours when set
 USAGE
 }
@@ -211,11 +202,51 @@ for arg in "$@"; do
         --uninstall)
             UNINSTALL=1
             ;;
+        --unicode)
+            UNICODE_MODE="unicode"
+            ;;
+        --no-unicode)
+            UNICODE_MODE="ascii"
+            ;;
         *)
             die "unknown argument: $arg (try --help)"
             ;;
     esac
 done
+
+UNICODE=1
+case "$UNICODE_MODE" in
+    ascii)
+        UNICODE=0
+        ;;
+    unicode)
+        UNICODE=1
+        ;;
+    *)
+        case "${BLIP_NO_UNICODE:-}" in
+            1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])
+                UNICODE=0
+                ;;
+        esac
+        if [ "$UNICODE" -eq 1 ] && [ "${TERM:-}" = "dumb" ]; then
+            UNICODE=0
+        fi
+        ;;
+esac
+
+if [ "$UNICODE" -eq 1 ]; then
+    SYM_ARROW='→'
+    SYM_OK='✓'
+    SYM_DOT='●'
+    SYM_HEART='♥'
+    SYM_WARN='!'
+else
+    SYM_ARROW='->'
+    SYM_OK='ok'
+    SYM_DOT='*'
+    SYM_HEART='<3'
+    SYM_WARN='!'
+fi
 
 if [ -z "${HOME:-}" ]; then
     die "HOME is not set"

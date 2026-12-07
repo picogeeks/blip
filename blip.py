@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 DB_PATH = Path.home() / ".blip" / "history.db"
 
 UNICODE_LOGO_DOTS = ("·", "▪", "■", "▪")
@@ -38,6 +38,24 @@ ASCII_PULSE_BARS = (
 H_EIGHTHS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
 UNICODE_SPARK_BARS = ("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
 ASCII_SPARK_BARS = (".", ":", "-", "=", "+", "*", "#", "@")
+
+# Canonical logo art. Keep these as the single authoring source: the TUI and
+# CLI render them through build_logo_lines(), and scripts/sync_install_logo.py
+# generates the installer banner from the same templates.
+LOGO_UNICODE = (
+    "██╗     ██╗ {dot}        ",
+    "██║     ██║██╗██████╗ ",
+    "██████╗ ██║██║██╔══██╗",
+    "██████╔╝██║██║██████╔╝",
+    "╚═════╝ ╚═╝╚═╝██╔═══╝ ",
+)
+LOGO_ASCII = (
+    " _     _ _      {dot}",
+    "| |__ | (_)_ __   ",
+    "| '_ \\| | | '_ \\  ",
+    "| |_) | | | |_) | ",
+    "|_.__/|_|_| .__/  ",
+)
 
 USE_UNICODE = True
 LOGO_DOTS = UNICODE_LOGO_DOTS
@@ -119,21 +137,24 @@ def g(name: str) -> str:
 
 def build_logo_lines(dot: str = "●") -> tuple[str, ...]:
     """Returns the 5-line wordmark with the given status dot."""
-    if not USE_UNICODE:
-        return (
-            f" _     _ _      {to_ascii(dot)}",
-            "| |__ | (_)_ __   ",
-            "| '_ \\| | | '_ \\  ",
-            "| |_) | | | |_) | ",
-            "|_.__/|_|_| .__/  ",
-        )
-    return (
-        f"██╗     ██╗ {dot}        ",
-        "██║     ██║██╗██████╗ ",
-        "██████╗ ██║██║██╔══██╗",
-        "██████╔╝██║██║██████╔╝",
-        "╚═════╝ ╚═╝╚═╝██╔═══╝ ",
-    )
+    template = LOGO_UNICODE if USE_UNICODE else LOGO_ASCII
+    rendered_dot = dot if USE_UNICODE else to_ascii(dot)
+    return tuple(line.format(dot=rendered_dot) for line in template)
+
+
+def terminal_supports_unicode() -> bool:
+    """Best-effort check that stdout can display the Unicode logo and bars."""
+    if os.environ.get("TERM", "").strip().lower() == "dumb":
+        return False
+    encoding = getattr(sys.stdout, "encoding", None)
+    if not encoding:
+        return True
+    try:
+        "█╗●♥".encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return False
+    return True
+
 
 # (Label, Download Bytes, Upload Bytes) — Index 0 is the default
 SIZE_PRESETS = (
@@ -871,13 +892,15 @@ def load_config(path: Path | None = None) -> tuple[dict, list[str]]:
 
 
 def resolve_settings(args: argparse.Namespace, config: dict) -> dict:
-    """Resolve CLI > environment > config > built-in defaults."""
+    """Resolve CLI > environment > config > terminal detection > defaults."""
     if args.unicode is not None:
         use_unicode = args.unicode
     elif os.environ.get("BLIP_NO_UNICODE", "").strip().lower() in ("1", "true", "yes", "on"):
         use_unicode = False
+    elif "unicode" in config:
+        use_unicode = bool(config["unicode"])
     else:
-        use_unicode = config.get("unicode", True)
+        use_unicode = terminal_supports_unicode()
     return {
         "size": args.size if args.size is not None else config.get("size", 25),
         "db": args.db if args.db is not None else Path(config.get("db", str(DB_PATH))).expanduser(),
