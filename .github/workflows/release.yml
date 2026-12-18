@@ -45,7 +45,7 @@ jobs:
           mkdir -p dist
           cp target/${{ matrix.target }}/release/blip dist/${{ matrix.asset }}
           chmod +x dist/${{ matrix.asset }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -58,7 +58,7 @@ jobs:
           args: --release --out dist-wheels
       - name: Upload wheel
         if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.target }}
           path: dist-wheels/*.whl
@@ -93,7 +93,7 @@ jobs:
           cp target/aarch64-apple-darwin/release/blip dist/blip-macos-arm64
           cp target/x86_64-apple-darwin/release/blip dist/blip-macos-x86_64
           chmod +x dist/blip-macos-arm64 dist/blip-macos-x86_64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: blip-macos
           path: dist/blip-macos-*
@@ -111,7 +111,7 @@ jobs:
           args: --release --out dist-wheels
       - name: Upload wheels
         if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-macos
           path: dist-wheels/*.whl
@@ -126,7 +126,7 @@ jobs:
         with:
           command: sdist
           args: --out dist-wheels
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-sdist
           path: dist-wheels/*.tar.gz
@@ -147,7 +147,7 @@ jobs:
           sha256sum blip-* > SHA256SUMS
           cp ../install.sh .
           ../packaging/homebrew/render_formula.sh "${{ github.ref_name }}" SHA256SUMS blip-speedtest.rb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: homebrew-formula
           path: dist/blip-speedtest.rb
