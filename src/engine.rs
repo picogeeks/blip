@@ -754,6 +754,9 @@ fn classify_physical_iface(iface: &str) -> (String, String) {
         }
         return (format!("{iface_type} ({iface})"), iface_type);
     }
+    if cfg!(target_os = "freebsd") {
+        return classify_freebsd_iface(iface);
+    }
     if low.starts_with("en") || low.starts_with("eth") {
         return (format!("Ethernet ({iface})"), "Ethernet".to_string());
     }
@@ -834,40 +837,21 @@ pub fn detect_local_interface() -> (String, String, String, String) {
                 }
             }
         }
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(target_os = "macos") || cfg!(target_os = "freebsd") {
         if let Ok(out) = Command::new("route")
             .args(["-n", "get", "1.1.1.1"])
             .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if let Some(rest) = line.trim().strip_prefix("interface:") {
-                    default_iface = rest.trim().to_string();
-                    break;
-                }
-            }
+            default_iface = parse_bsd_default_route(&text);
         }
         if let Ok(out) = Command::new("ifconfig").output() {
             let text = String::from_utf8_lossy(&out.stdout);
-            let mut cur_if = String::new();
-            for line in text.lines() {
-                if !line.is_empty() && !line.starts_with(char::is_whitespace) {
-                    if let Some((name, _)) = line.split_once(':') {
-                        cur_if = name.to_string();
-                    }
-                } else if !cur_if.is_empty()
-                    && line.contains("inet ")
-                    && !line.contains("127.0.0.1")
-                {
-                    if is_vpn_iface(&cur_if) {
-                        if !active_tunnels.contains(&cur_if) {
-                            active_tunnels.push(cur_if.clone());
-                        }
-                    } else if physical_fallback.is_empty() && cur_if.starts_with("en") {
-                        physical_fallback = cur_if.clone();
-                    }
-                }
+            let (fb, tunnels) = parse_bsd_ifconfig(&text, cfg!(target_os = "macos"));
+            if !fb.is_empty() {
+                physical_fallback = fb;
             }
+            active_tunnels = tunnels;
         }
     }
 
@@ -889,6 +873,62 @@ pub fn detect_local_interface() -> (String, String, String, String) {
     };
 
     (iface_summary, iface_type, vpn_name, lan_ip)
+}
+
+/// Classify a FreeBSD physical network interface into (display_summary, media_type).
+pub fn classify_freebsd_iface(iface: &str) -> (String, String) {
+    let low = iface.to_lowercase();
+    let wifi_prefixes = ["wlan", "ath", "iwn", "iwm", "iwlwifi", "rtw", "urtwn", "rsu"];
+    let eth_prefixes = [
+        "em", "igb", "igc", "ix", "ixl", "ixv", "re", "bge", "vtnet", "vmx", "bce", "alc", "msk",
+        "en", "eth",
+    ];
+    let usb_prefixes = ["ue", "cdce", "urndis"];
+    if wifi_prefixes.iter().any(|p| low.starts_with(p)) {
+        (format!("Wi-Fi ({iface})"), "Wi-Fi".to_string())
+    } else if eth_prefixes.iter().any(|p| low.starts_with(p)) {
+        (format!("Ethernet ({iface})"), "Ethernet".to_string())
+    } else if usb_prefixes.iter().any(|p| low.starts_with(p)) {
+        (format!("Cellular ({iface})"), "Cellular".to_string())
+    } else {
+        (iface.to_string(), "Network".to_string())
+    }
+}
+
+/// Parse the default-route interface name from macOS or FreeBSD `route -n get 1.1.1.1`.
+pub fn parse_bsd_default_route(output: &str) -> String {
+    for line in output.lines() {
+        if let Some(rest) = line.trim().strip_prefix("interface:") {
+            return rest.trim().to_string();
+        }
+    }
+    String::new()
+}
+
+/// Parse `(physical_fallback, active_tunnels)` from macOS or FreeBSD `ifconfig` output.
+pub fn parse_bsd_ifconfig(output: &str, macos_en_only: bool) -> (String, Vec<String>) {
+    let mut physical_fallback = String::new();
+    let mut active_tunnels: Vec<String> = Vec::new();
+    let mut cur_if = String::new();
+    for line in output.lines() {
+        if !line.is_empty() && !line.starts_with(char::is_whitespace) {
+            if let Some((name, _)) = line.split_once(':') {
+                cur_if = name.to_string();
+            }
+        } else if !cur_if.is_empty() && line.contains("inet ") && !line.contains("127.0.0.1") {
+            if cur_if == "lo0" || cur_if == "lo" {
+                continue;
+            }
+            if is_vpn_iface(&cur_if) {
+                if !active_tunnels.contains(&cur_if) {
+                    active_tunnels.push(cur_if.clone());
+                }
+            } else if physical_fallback.is_empty() && (!macos_en_only || cur_if.starts_with("en")) {
+                physical_fallback = cur_if.clone();
+            }
+        }
+    }
+    (physical_fallback, active_tunnels)
 }
 
 /// Compute (median_ms, min_ms, max_ms, jitter_ms, loss_pct) from ordered successful RTTs

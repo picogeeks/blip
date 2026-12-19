@@ -621,3 +621,50 @@ fn test_history_store_migrates_legacy_db_without_delay_columns() {
     assert_eq!(all_rows[0].down_latency_ms, Some(34.3));
     assert_eq!(all_rows[0].up_latency_ms, Some(49.7));
 }
+
+#[test]
+fn test_freebsd_route_ifconfig_and_iface_classification() {
+    use crate::engine::{classify_freebsd_iface, parse_bsd_default_route, parse_bsd_ifconfig};
+
+    let route_out = "   route to: 1.1.1.1\n destination: default\n  interface: igb0\n";
+    assert_eq!(parse_bsd_default_route(route_out), "igb0");
+    assert_eq!(parse_bsd_default_route("no route"), "");
+
+    let ifconfig_out = "\
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+em0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> metric 0 mtu 1500
+\tinet 192.168.1.50 netmask 0xffffff00 broadcast 192.168.1.255
+wg0: flags=80c1<UP,RUNNING,NOARP,MULTICAST> metric 0 mtu 1420
+\tinet 10.66.0.2 netmask 0xffffff00
+";
+    let (phys, tunnels) = parse_bsd_ifconfig(ifconfig_out, false);
+    assert_eq!(phys, "em0");
+    assert_eq!(tunnels, vec!["wg0".to_string()]);
+
+    // macOS mode ignores non-`en*` physical interfaces
+    let (mac_phys, mac_tunnels) = parse_bsd_ifconfig(ifconfig_out, true);
+    assert_eq!(mac_phys, "");
+    assert_eq!(mac_tunnels, vec!["wg0".to_string()]);
+
+    assert_eq!(
+        classify_freebsd_iface("em0"),
+        ("Ethernet (em0)".to_string(), "Ethernet".to_string())
+    );
+    assert_eq!(
+        classify_freebsd_iface("vtnet0"),
+        ("Ethernet (vtnet0)".to_string(), "Ethernet".to_string())
+    );
+    assert_eq!(
+        classify_freebsd_iface("wlan0"),
+        ("Wi-Fi (wlan0)".to_string(), "Wi-Fi".to_string())
+    );
+    assert_eq!(
+        classify_freebsd_iface("ue0"),
+        ("Cellular (ue0)".to_string(), "Cellular".to_string())
+    );
+    assert_eq!(
+        classify_freebsd_iface("custom0"),
+        ("custom0".to_string(), "Network".to_string())
+    );
+}

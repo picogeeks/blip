@@ -356,8 +356,11 @@ case "$OS_NAME" in
     Linux)
         OS_NAME="linux"
         ;;
+    FreeBSD)
+        die "FreeBSD detected. Prebuilt FreeBSD binaries are not published yet. Build from source with: cargo install --git https://github.com/${REPO}"
+        ;;
     *)
-        die "unsupported operating system: $OS_NAME (blip supports macOS and Linux)"
+        die "unsupported operating system: $OS_NAME (blip supports macOS, Linux, and FreeBSD)"
         ;;
 esac
 

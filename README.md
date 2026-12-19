@@ -213,7 +213,7 @@ yay -S blip-speedtest-bin
 
 ### From source
 
-`blip` needs a **Rust toolchain** (1.75+ / `cargo`):
+`blip` needs a **Rust toolchain** (1.75+ / `cargo`). On **FreeBSD**, `cc` (`clang` in the base system) is also used to build bundled SQLite:
 
 ```bash
 git clone https://github.com/picogeeks/blip.git
@@ -226,6 +226,8 @@ Or install `blip` directly into `~/.cargo/bin`:
 
 ```bash
 cargo install --path .
+# or directly from GitHub (e.g., on FreeBSD):
+cargo install --git https://github.com/picogeeks/blip
 ```
 
 ---
