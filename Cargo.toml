@@ -1,6 +1,6 @@
 [package]
 name = "blip-speedtest"
-version = "0.10.1"
+version = "0.10.2"
 edition = "2021"
 description = "A fast internet speed test TUI + CLI for your terminal"
 license = "MIT"

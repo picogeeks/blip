@@ -2,6 +2,11 @@
 
 All notable changes to `blip` — including pre-releases — are documented in this file.
 
+## [v0.10.2] - 2026-12-24
+
+- **100 Gbps-ready history columns:** Widened `↓/↑ MB` (`9` chars, auto-scaling `G`/`T` at `>= 10,000 MB`) and `↓ Down` / `↑ Up` (`10` chars compact, `13` chars wide) across both the TUI `HISTORY` table and CLI `--history` so gigabit+ and 100 Gbps runs no longer skew columns.
+- **Speed unit toggle (`[M]` / `--unit`):** Switch between fixed `Mbps` and `Auto` (`Kbps` / `Mbps` / `Gbps` / `Tbps`) in the TUI (persisted in SQLite `preferences`) or override CLI `--history` with `--unit mbps|auto`. Documented across the Help modal (`[?]`), `man blip`, and `README.md`.
+
 ## [v0.10.1] - 2026-12-24
 
 ### Fixed & Improved

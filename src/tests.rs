@@ -2943,5 +2943,85 @@ Konfiguration der Schnittstelle "Tailscale-DE"
     assert!(win_set.contains("Tailscale-DE"));
 }
 
+#[test]
+fn test_speed_unit_and_100gbps_cell_alignment() {
+    use crate::constants::{
+        format_mb_pair_cell, format_mb_short, format_speed_cell, format_speed_parts, SpeedUnit,
+    };
+
+    assert_eq!(SpeedUnit::default(), SpeedUnit::Mbps);
+    assert_eq!(SpeedUnit::parse("auto"), Some(SpeedUnit::Auto));
+    assert_eq!(SpeedUnit::parse("Mbps"), Some(SpeedUnit::Mbps));
+    assert_eq!(SpeedUnit::parse("invalid"), None);
+    assert_eq!(SpeedUnit::Mbps.toggle(), SpeedUnit::Auto);
+    assert_eq!(SpeedUnit::Auto.toggle(), SpeedUnit::Mbps);
+
+    // Fixed Mbps mode supports up to 100 Gbps (100000.0) without overflowing either width.
+    assert_eq!(
+        format_speed_cell(100_000.0, SpeedUnit::Mbps, true, 10),
+        "100000.0 M"
+    );
+    assert_eq!(
+        format_speed_cell(100_000.0, SpeedUnit::Mbps, false, 13),
+        "100000.0 Mbps"
+    );
+    assert_eq!(
+        format_speed_cell(1_202.5, SpeedUnit::Mbps, false, 13).chars().count(),
+        13
+    );
+    assert_eq!(
+        format_speed_cell(1_202.5, SpeedUnit::Mbps, true, 10).chars().count(),
+        10
+    );
+    // Extreme >100 Gbps in fixed Mbps still stays inside the column width.
+    assert!(
+        format_speed_cell(1_500_000.0, SpeedUnit::Mbps, true, 10)
+            .chars()
+            .count()
+            <= 10
+    );
+    assert!(
+        format_speed_cell(1_500_000.0, SpeedUnit::Mbps, false, 13)
+            .chars()
+            .count()
+            <= 13
+    );
+
+    // Auto unit mode scales cleanly across Kbps / Mbps / Gbps / Tbps.
+    assert_eq!(format_speed_parts(0.85, SpeedUnit::Auto, false), ("850.0".into(), "Kbps"));
+    assert_eq!(format_speed_parts(42.5, SpeedUnit::Auto, false), ("42.50".into(), "Mbps"));
+    assert_eq!(format_speed_parts(1_202.5, SpeedUnit::Auto, false), ("1.20".into(), "Gbps"));
+    assert_eq!(format_speed_parts(100_000.0, SpeedUnit::Auto, false), ("100.0".into(), "Gbps"));
+    assert_eq!(format_speed_parts(1_250_000.0, SpeedUnit::Auto, false), ("1.25".into(), "Tbps"));
+    assert_eq!(format_speed_parts(100_000.0, SpeedUnit::Auto, true), ("100.0".into(), "G"));
+    assert_eq!(format_speed_cell(100_000.0, SpeedUnit::Auto, true, 10), "   100.0 G");
+    assert_eq!(format_speed_cell(100_000.0, SpeedUnit::Auto, false, 13), "   100.0 Gbps");
+
+    // Transfer-size MB pair column is always exactly 9 chars (fixes gigabit+ skew).
+    for (down, up, expected) in [
+        (500.0, 254.0, " 500/254 "),
+        (1000.0, 504.0, "1000/504 "),
+        (1796.0, 1008.0, "1796/1008"),
+        (125_000.0, 98_000.0, "125G/98G "),
+        (1_200_000.0, 800_000.0, "1.2T/800G"),
+        (f64::NAN, -5.0, "   0/0   "),
+    ] {
+        let cell = format_mb_pair_cell(down, up);
+        assert_eq!(cell, expected);
+        assert_eq!(cell.chars().count(), 9);
+    }
+    assert_eq!(format_mb_short(9999.0), "9999");
+    assert_eq!(format_mb_short(10_000.0), "10G");
+
+    // CLI --unit flag parsing.
+    use crate::cli::CliArgs;
+    use clap::Parser;
+    let auto_args = CliArgs::try_parse_from(["blip", "--history", "--unit", "auto"]).unwrap();
+    assert_eq!(auto_args.unit.as_deref(), Some("auto"));
+    let mbps_args = CliArgs::try_parse_from(["blip", "--history", "--unit", "mbps"]).unwrap();
+    assert_eq!(mbps_args.unit.as_deref(), Some("mbps"));
+    assert!(CliArgs::try_parse_from(["blip", "--history", "--unit", "bps"]).is_err());
+}
+
 
 
