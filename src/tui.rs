@@ -18,11 +18,12 @@ use ratatui::{Frame, Terminal};
 use crate::bufferbloat::{compute_blip_score, compute_suitability, Rating};
 use crate::config::CustomServerEntry;
 use crate::constants::{
-    build_logo_lines, cycle_glyph_mode, ellipsis_active_dot, format_edge_node, glyph, logo_dots,
-    mask_iface, pulse_bars, render_sparkline, render_sparkline_live, render_thick_bar,
-    set_nerd_font, set_unicode, size_preset_for_mb, split_legacy_iface_vpn, spinner_frame,
-    to_ascii, use_unicode, MASK_VISUAL, MASK_VISUAL_ASN, MASK_VISUAL_EDGE, MASK_VISUAL_IP,
-    MASK_VISUAL_SHORT, SIZE_PRESETS, VERSION,
+    build_logo_lines, cycle_glyph_mode, ellipsis_active_dot, format_edge_node, format_mb_pair_cell,
+    format_speed_cell, format_speed_parts, glyph, logo_dots, mask_iface, pulse_bars,
+    render_sparkline, render_sparkline_live, render_thick_bar, set_nerd_font, set_unicode,
+    size_preset_for_mb, split_legacy_iface_vpn, spinner_frame, to_ascii, use_unicode, SpeedUnit,
+    MASK_VISUAL, MASK_VISUAL_ASN, MASK_VISUAL_EDGE, MASK_VISUAL_IP, MASK_VISUAL_SHORT,
+    SIZE_PRESETS, VERSION,
 };
 use crate::engine::{SpeedTestRunner, TestError, TestOptions, TestPhase, TestResult};
 use crate::export::{
@@ -196,6 +197,7 @@ pub struct BlipTuiApp {
     help_tab: u8,
     help_scroll: usize,
     text_weight: u8,
+    speed_unit: SpeedUnit,
     live_row: Option<LiveRunRow>,
     pending_delete_id: Option<i64>,
 }
@@ -578,6 +580,11 @@ impl BlipTuiApp {
             Some("light") => 2,
             _ => 0,
         };
+        let speed_unit = store
+            .get_pref("speed_unit")
+            .as_deref()
+            .and_then(SpeedUnit::parse)
+            .unwrap_or_default();
         let mut pending_saved_server_id: Option<String> = None;
         let server = if !explicit.server {
             if let Some(saved_id) = store.get_pref("server") {
@@ -681,6 +688,7 @@ impl BlipTuiApp {
             help_tab: 0,
             help_scroll: 0,
             text_weight,
+            speed_unit,
             live_row: None,
             pending_delete_id: None,
         })
@@ -1691,6 +1699,20 @@ impl BlipTuiApp {
                             1 => "Text weight: Soft (no bold)".to_string(),
                             2 => "Text weight: Light (no bold + dim muted)".to_string(),
                             _ => "Text weight: Crisp (default bold)".to_string(),
+                        };
+                    }
+                }
+            }
+            KeyCode::Char('m' | 'M') => {
+                self.speed_unit = self.speed_unit.toggle();
+                let _ = self.store.set_pref("speed_unit", self.speed_unit.as_str());
+                if !self.testing {
+                    if let Ok(mut st) = self.runner.state.lock() {
+                        st.status = match self.speed_unit {
+                            SpeedUnit::Auto => {
+                                "Speed units: Auto (Kbps / Mbps / Gbps / Tbps)".to_string()
+                            }
+                            SpeedUnit::Mbps => "Speed units: Mbps (fixed)".to_string(),
                         };
                     }
                 }
@@ -2730,9 +2752,19 @@ impl BlipTuiApp {
                 }
             }
 
+            let (disp_val, disp_unit) = if !*is_latency && !is_placeholder {
+                if let Ok(mbps) = val.parse::<f64>() {
+                    let (n, u) = format_speed_parts(mbps, self.speed_unit, false);
+                    (n, u)
+                } else {
+                    ((*val).clone(), *unit)
+                }
+            } else {
+                ((*val).clone(), *unit)
+            };
             let val_line = Line::from(vec![
-                Span::styled((*val).as_str(), val_style),
-                Span::styled(format!(" {unit}"), Style::default().fg(colors.muted)),
+                Span::styled(disp_val, val_style),
+                Span::styled(format!(" {disp_unit}"), Style::default().fg(colors.muted)),
             ]);
 
             let live_samples: Option<&[f64]> = if *active && !*is_latency {
@@ -2985,30 +3017,41 @@ impl BlipTuiApp {
             .map(|r| r.download_mbps)
             .fold(0.0_f64, f64::max);
 
-        let stats_title = Line::from(vec![
-            Span::styled(
-                format!(" {} runs", self.rows.len()),
-                Style::default()
-                    .fg(colors.white)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(to_ascii(" • "), Style::default().fg(colors.muted)),
-            Span::styled(
-                to_ascii(&format!("avg ↓{avg_d:.1}")),
-                Style::default().fg(colors.down),
-            ),
-            Span::styled(" ", Style::default()),
-            Span::styled(
-                to_ascii(&format!("↑{avg_u:.1}")),
-                Style::default().fg(colors.up),
-            ),
-            Span::styled(to_ascii(" • "), Style::default().fg(colors.muted)),
-            Span::styled(
-                to_ascii(&format!("peak ↓{peak_d:.1} Mbps ")),
-                Style::default().fg(colors.down),
-            ),
-        ])
-        .alignment(Alignment::Right);
+        let stats_title = {
+            let avg_d_txt = match self.speed_unit {
+                SpeedUnit::Mbps => format!("avg ↓{avg_d:.1}"),
+                SpeedUnit::Auto => {
+                    let (n, u) = format_speed_parts(avg_d, SpeedUnit::Auto, false);
+                    format!("avg ↓{n} {u}")
+                }
+            };
+            let avg_u_txt = match self.speed_unit {
+                SpeedUnit::Mbps => format!("↑{avg_u:.1}"),
+                SpeedUnit::Auto => {
+                    let (n, u) = format_speed_parts(avg_u, SpeedUnit::Auto, false);
+                    format!("↑{n} {u}")
+                }
+            };
+            let peak_txt = {
+                let (n, u) = format_speed_parts(peak_d, self.speed_unit, false);
+                format!("peak ↓{n} {u} ")
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!(" {} runs", self.rows.len()),
+                    Style::default()
+                        .fg(colors.white)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(to_ascii(" • "), Style::default().fg(colors.muted)),
+                Span::styled(to_ascii(&avg_d_txt), Style::default().fg(colors.down)),
+                Span::styled(" ", Style::default()),
+                Span::styled(to_ascii(&avg_u_txt), Style::default().fg(colors.up)),
+                Span::styled(to_ascii(" • "), Style::default().fg(colors.muted)),
+                Span::styled(to_ascii(&peak_txt), Style::default().fg(colors.down)),
+            ])
+            .alignment(Alignment::Right)
+        };
 
         let visible = self.visible_row_indices();
         let arrow = if self.hist_desc {
@@ -3164,15 +3207,15 @@ impl BlipTuiApp {
         };
 
         let avail_w = inner.width as usize;
-        let compact = avail_w < 122;
-        let show_bloat = !compact || avail_w >= 87;
-        let show_hint = !compact || avail_w >= 98;
-        let show_mb = !compact || avail_w >= 107;
-        let show_p95 = !compact && avail_w >= 133;
-        let show_server = !compact && avail_w >= 151;
-        let show_edge = !compact && avail_w >= 159;
-        let show_iface = !compact && avail_w >= 175;
-        let show_isp = !compact && avail_w >= 196;
+        let compact = avail_w < 126;
+        let show_bloat = !compact || avail_w >= 91;
+        let show_hint = !compact || avail_w >= 102;
+        let show_mb = !compact || avail_w >= 113;
+        let show_p95 = !compact && avail_w >= 137;
+        let show_server = !compact && avail_w >= 155;
+        let show_edge = !compact && avail_w >= 163;
+        let show_iface = !compact && avail_w >= 179;
+        let show_isp = !compact && avail_w >= 200;
 
         let mut server_w: usize = if show_server { 16 } else { 0 };
         let mut iface_w: usize = if show_iface { 14 } else { 0 };
@@ -3189,10 +3232,10 @@ impl BlipTuiApp {
                 + usize::from(show_isp)
         };
         let mut base_w = if compact {
-            // prefix(2) + #(3) + Date(11) + Ping(8) + Jitter(8) + Down(8) + Up(8) + Loss(6) + Score(6)
-            let mut w = 60 + gap_count * 2;
+            // prefix(2) + #(3) + Date(11) + Ping(8) + Jitter(8) + Down(10) + Up(10) + Loss(6) + Score(6)
+            let mut w = 64 + gap_count * 2;
             if show_mb {
-                w += 7;
+                w += 9;
             }
             if show_bloat {
                 w += 11;
@@ -3202,7 +3245,8 @@ impl BlipTuiApp {
             }
             w
         } else {
-            let mut w = 100 + 11 * 2; // base wide columns + 11 gaps
+            // prefix(2)+#(3)+Date(16)+Ping(8)+Jitter(8)+Down(13)+Up(13)+MB(9)+Bloat(11)+Loss(6)+Hint(9)+Score(6) = 104
+            let mut w = 104 + 11 * 2; // base wide columns + 11 gaps
             if show_p95 {
                 w += 9 + 2;
             }
@@ -3288,18 +3332,18 @@ impl BlipTuiApp {
             ));
             hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
             hdr_spans.push(Span::styled(
-                to_ascii(&format!("{:>8}", "↓ Down")),
+                to_ascii(&format!("{:>10}", "↓ Down")),
                 col_style(HistorySort::Down),
             ));
             hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
             hdr_spans.push(Span::styled(
-                to_ascii(&format!("{:>8}", "↑ Up")),
+                to_ascii(&format!("{:>10}", "↑ Up")),
                 col_style(HistorySort::Up),
             ));
             if show_mb {
                 hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
                 hdr_spans.push(Span::styled(
-                    to_ascii(&format!("{:>7}", "↓/↑ MB")),
+                    to_ascii(&format!("{:>9}", "↓/↑ MB")),
                     hdr_base_style,
                 ));
             }
@@ -3335,17 +3379,17 @@ impl BlipTuiApp {
             ));
             hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
             hdr_spans.push(Span::styled(
-                to_ascii(&format!("{:>12}", "↓ Down")),
+                to_ascii(&format!("{:>13}", "↓ Down")),
                 col_style(HistorySort::Down),
             ));
             hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
             hdr_spans.push(Span::styled(
-                to_ascii(&format!("{:>12}", "↑ Up")),
+                to_ascii(&format!("{:>13}", "↑ Up")),
                 col_style(HistorySort::Up),
             ));
             hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
             hdr_spans.push(Span::styled(
-                to_ascii(&format!("{:>7}", "↓/↑ MB")),
+                to_ascii(&format!("{:>9}", "↓/↑ MB")),
                 hdr_base_style,
             ));
             hdr_spans.push(Span::styled(gap_str.clone(), hdr_base_style));
@@ -3470,15 +3514,30 @@ impl BlipTuiApp {
                 let id_txt = if uni { "···" } else { "..." };
                 let (ping_s, ping_st) = fmt_live_num(&st_snap.ping_val, " ms", 8, colors.warn);
                 let (jit_s, jit_st) = fmt_live_num(&st_snap.jitter_val, " ms", 8, colors.accent);
+                let fmt_live_speed = |raw: &str, width: usize, active_fg: ratatui::style::Color| -> (String, Style) {
+                    if raw == "--" || raw.is_empty() {
+                        let placeholder = if is_failed { "—" } else { "…" };
+                        (format!("{placeholder:>width$}"), Style::default().fg(base_fg))
+                    } else if let Ok(mbps) = raw.parse::<f64>() {
+                        let txt = format_speed_cell(mbps, self.speed_unit, compact, width);
+                        let fg = if is_failed { rose } else { active_fg };
+                        (txt, Style::default().fg(fg))
+                    } else {
+                        let unit = if compact { " M" } else { " Mbps" };
+                        let txt = format!("{raw}{unit}");
+                        let fg = if is_failed { rose } else { active_fg };
+                        (format!("{txt:>width$}"), Style::default().fg(fg))
+                    }
+                };
                 let (down_s, down_st) = if compact {
-                    fmt_live_num(&st_snap.down_val, " M", 8, colors.down)
+                    fmt_live_speed(&st_snap.down_val, 10, colors.down)
                 } else {
-                    fmt_live_num(&st_snap.down_val, " Mbps", 12, colors.down)
+                    fmt_live_speed(&st_snap.down_val, 13, colors.down)
                 };
                 let (up_s, up_st) = if compact {
-                    fmt_live_num(&st_snap.up_val, " M", 8, colors.up)
+                    fmt_live_speed(&st_snap.up_val, 10, colors.up)
                 } else {
-                    fmt_live_num(&st_snap.up_val, " Mbps", 12, colors.up)
+                    fmt_live_speed(&st_snap.up_val, 13, colors.up)
                 };
                 let (loss_s, loss_st) = fmt_live_num(&st_snap.loss_val, "%", 6, colors.warn);
                 let badge = if is_failed {
@@ -3508,7 +3567,7 @@ impl BlipTuiApp {
                 if compact {
                     if show_mb {
                         let ph = if is_failed { "—" } else { "…" };
-                        live_cols.push((format!("{ph:>7}{gap_str}"), Style::default().fg(base_fg)));
+                        live_cols.push((format!("{ph:>9}{gap_str}"), Style::default().fg(base_fg)));
                     }
                     if show_bloat {
                         let ph = if is_failed { "—" } else { "…" };
@@ -3527,7 +3586,7 @@ impl BlipTuiApp {
                     }
                 } else {
                     let ph = if is_failed { "—" } else { "…" };
-                    live_cols.push((format!("{ph:>7}{gap_str}"), Style::default().fg(base_fg)));
+                    live_cols.push((format!("{ph:>9}{gap_str}"), Style::default().fg(base_fg)));
                     live_cols.push((format!("{ph:>11}{gap_str}"), Style::default().fg(base_fg)));
                     live_cols.push((format!("{loss_s}{gap_str}"), loss_st));
                     let h = if is_failed {
@@ -3626,17 +3685,8 @@ impl BlipTuiApp {
             };
 
             let fmt_speed = |mbps: f64| -> String {
-                if compact {
-                    if mbps >= 1000.0 {
-                        format!("{:>6.1} M", mbps)
-                    } else {
-                        format!("{:>6.2} M", mbps)
-                    }
-                } else if mbps >= 1000.0 {
-                    format!("{:>7.1} Mbps", mbps)
-                } else {
-                    format!("{:>7.2} Mbps", mbps)
-                }
+                let width = if compact { 10 } else { 13 };
+                format_speed_cell(mbps, self.speed_unit, compact, width)
             };
 
             let score_obj = compute_blip_score(
@@ -3747,7 +3797,7 @@ impl BlipTuiApp {
             if compact {
                 if show_mb {
                     cols_data.push((
-                        format!("{:>3.0}/{:<3.0}{gap_str}", row.down_mb, row.up_mb),
+                        format!("{}{gap_str}", format_mb_pair_cell(row.down_mb, row.up_mb)),
                         style_cell(colors.muted, false),
                     ));
                 }
@@ -3783,7 +3833,7 @@ impl BlipTuiApp {
                 cols_data.extend(score_spans);
             } else {
                 cols_data.push((
-                    format!("{:>3.0}/{:<3.0}{gap_str}", row.down_mb, row.up_mb),
+                    format!("{}{gap_str}", format_mb_pair_cell(row.down_mb, row.up_mb)),
                     style_cell(colors.muted, false),
                 ));
                 let bloat_pair = match (
@@ -4502,12 +4552,14 @@ impl BlipTuiApp {
                     inner.width.saturating_sub(4),
                     content_h,
                 ));
+            let (down_n, down_u) = format_speed_parts(row.download_mbps, self.speed_unit, false);
+            let (up_n, up_u) = format_speed_parts(row.upload_mbps, self.speed_unit, false);
             let left_lines = vec![
                 kv("Tested At", row.tested_at.clone(), colors.white),
                 Line::from(vec![
                     Span::styled("Download   ", Style::default().fg(colors.muted)),
                     Span::styled(
-                        format!("{:.2} Mbps ({:.1} MB)", row.download_mbps, row.down_mb),
+                        format!("{down_n} {down_u} ({:.1} MB)", row.down_mb),
                         Style::default()
                             .fg(colors.down)
                             .add_modifier(Modifier::BOLD),
@@ -4516,7 +4568,7 @@ impl BlipTuiApp {
                 Line::from(vec![
                     Span::styled("Upload     ", Style::default().fg(colors.muted)),
                     Span::styled(
-                        format!("{:.2} Mbps ({:.1} MB)", row.upload_mbps, row.up_mb),
+                        format!("{up_n} {up_u} ({:.1} MB)", row.up_mb),
                         Style::default().fg(colors.up).add_modifier(Modifier::BOLD),
                     ),
                 ]),
@@ -4744,6 +4796,7 @@ impl BlipTuiApp {
                     pair("C", "Cycle color theme", "D", "Delete run (confirm)"),
                     pair("N", "Glyphs (Uni/Nerd/ASCII)", "?", "Open / close this help"),
                     pair("W", "Weight (Crisp/Soft/Light)", "Q", "Quit blip"),
+                    pair("M", "Units (Mbps / Auto)", "", ""),
                     pair("P", "Toggle Privacy Mode", "", ""),
                     pair("U", "Check for updates", "", ""),
                     pair("Esc", "Cancel running test", "", ""),

@@ -99,6 +99,14 @@ for all runs).
 Filterable by server ID or edge node IATA with
 .BR \-\-server .
 .TP
+.BI \-\-unit " UNIT"
+Speed display unit for
+.BR \-\-history :
+.B mbps
+(fixed Mbps) or
+.B auto
+(Kbps / Mbps / Gbps / Tbps). Overrides the saved TUI preference.
+.TP
 .BR \-s ", " \-\-size " " \fIMB\fR
 Select the test preset (legacy MB alias):
 .B 25
@@ -261,6 +269,15 @@ Cycle glyph mode
 .B W
 Cycle text weight
 .RB ( Crisp " / " Soft " / " Light ).
+.TP
+.B M
+Toggle speed display units between fixed
+.B Mbps
+and
+.B Auto
+.RB ( Kbps " / " Mbps " / " Gbps " / " Tbps ;
+persisted in history preferences and respected by
+.BR \-\-history ).
 .TP
 .B G
 Open the Server / Country picker modal.

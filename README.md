@@ -80,7 +80,7 @@ blip --cli
 - **Lightweight & native.** Single self-contained Rust binary (`ratatui`, `crossterm`, `clap`, `ureq`/`rustls`, bundled `rusqlite`) with zero runtime system library dependencies.
 - **Real-time dashboard.** Live latency, download, and upload cards, eighth-block progress bars, `btop`-style braille trends (`[T]` toggles Speed vs. Latency & Jitter), and a subtle status-line sweep.
 - **Bufferbloat & quality ratings.** `[B]` / `--bufferbloat` soak test with Waveform-aligned `blip Score` (`A+`–`F`), `p95` tail-spike alerts, local gateway diagnosis, and App Readiness (`Web/4K`, `Calls`, `Gaming`, `SSH/RDP`).
-- **Themes & display options.** 10 built-in themes (`default`, `catppuccin`, `dracula`, `tokyo-night`, `nord`, `rose-pine`, `kanagawa`, `gruvbox`, `solarized-dark`, `solarized-light`) via `--theme`, `BLIP_THEME`, `config.json`, or `[C]`, plus `[N]` glyph modes and `[W]` text weight.
+- **Themes & display options.** 10 built-in themes (`default`, `catppuccin`, `dracula`, `tokyo-night`, `nord`, `rose-pine`, `kanagawa`, `gruvbox`, `solarized-dark`, `solarized-light`) via `--theme`, `BLIP_THEME`, `config.json`, or `[C]`, plus `[N]` glyph modes, `[W]` text weight, and `[M]` speed units (`Mbps` / `Auto`).
 - **Browsable & private history.** Local SQLite storage with sorting (`[o]`/`[O]`), filtering (`[f]`/`[/]`/`Ctrl+F`), run details (`Enter`), delete confirmation (`[D]`), CSV/JSON/Markdown exports (`[E]`/`--export`), and Privacy Mode (`[P]`/`--privacy`).
 - **Connection awareness.** Reports ISP and ASN, location, public and LAN IP, edge node, TLS version, physical interface, and active VPN.
 - **Automation & diagnostics.** `--cli` and `--history` emit themed logs or `--simple` / `--csv` / `--json` / `--md` output, `--no-save` skips writing, `--doctor` diagnoses runtime/TLS/DNS/SQLite, and background update checks notify without auto-replacing.
@@ -103,7 +103,7 @@ Detects your OS/CPU, verifies SHA-256, clears macOS quarantine, installs the `bl
 ```bash
 # Custom install directory and a pinned release
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \
-  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.10.1 bash
+  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.10.2 bash
 
 # Preview the detected platform, URLs, and shell PATH targets
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash -s -- --dry-run
@@ -137,7 +137,7 @@ irm https://github.com/picogeeks/blip/releases/latest/download/install.ps1 | iex
 To pin a specific release:
 
 ```powershell
-$env:BLIP_VERSION = "v0.10.1"
+$env:BLIP_VERSION = "v0.10.2"
 irm "https://github.com/picogeeks/blip/releases/download/$env:BLIP_VERSION/install.ps1" | iex
 ```
 
@@ -262,6 +262,7 @@ Requires a terminal of at least **80×24** characters (smaller windows display a
 | `C` | Cycle color theme |
 | `N` | Cycle glyph mode (`Unicode` / `Nerd Font` / `ASCII`) |
 | `W` | Cycle text weight (`Crisp` / `Soft` / `Light`) |
+| `M` | Toggle speed units (`Mbps` / `Auto`: `Kbps` / `Mbps` / `Gbps` / `Tbps`) |
 | `P` | Toggle Privacy Mode |
 | `U` | Open Update / Release Notes & Changelog modal (`[C]` copy command, `[O]` open release page, `[R]` remind) |
 | `Esc` | Cancel a running test (also closes modals) |
@@ -295,7 +296,7 @@ Upload: 89.12 Mbps
 ```json
 {
   "ok": true,
-  "version": "0.10.1",
+  "version": "0.10.2",
   "tested_at": "2026-12-24 11:20",
   "privacy_mode": false,
   "saved": false,
@@ -389,6 +390,7 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | `--no-save` | `false` | Do not save the CLI test result to SQLite history (CLI mode only) |
 | `--db PATH` | `~/.blip/history.db` | Custom path to the SQLite history database |
 | `--theme NAME` | `default` | Color theme (`default`, `catppuccin`, `dracula`, `tokyo-night`, `nord`, `rose-pine`, `kanagawa`, `gruvbox`, `solarized-dark`, `solarized-light`) |
+| `--unit mbps\|auto` | saved pref / `mbps` | Speed display unit for `--history` (overrides the saved TUI `[M]` preference) |
 | `--no-color` / `--color` | auto | Force ANSI colors off or on |
 | `--no-unicode` / `--unicode` | auto | Force ASCII or Unicode boxes, bars, and glyphs |
 | `--server VALUE` | `cloudflare` | Test server name, hostname, ID, or URL (`https://...`) |
@@ -463,7 +465,7 @@ Override the path with `BLIP_CONFIG`. Precedence is **CLI flag > env var > confi
 ### Privacy Mode & local storage
 
 - **Privacy Mode (`-p` / `--privacy` / `[P]`):** Redacts ISP/ASN, location, public/LAN IP, device name (keeping media type like `Wi-Fi`), active VPN, and edge node across every surface: `░` bars in Unicode TUI, `***` in ASCII (`--no-unicode`), `******` in pretty CLI, `null` in JSON, blank (`""`) in CSV, and `` `******` `` in Markdown.
-- **Storage:** Runs and TUI preferences (`theme`, `privacy`, `size`, `trends_mode`, `server`, `glyphs`, `text_weight`) live locally in `~/.blip/history.db` (override with `--db`), cached servers in `~/.blip/servers.json`, and update cache in `~/.blip/update.json`. On Unix, `~/.blip/` is `0700` and state files are `0600`.
+- **Storage:** Runs and TUI preferences (`theme`, `privacy`, `size`, `trends_mode`, `server`, `glyphs`, `text_weight`, `speed_unit`) live locally in `~/.blip/history.db` (override with `--db`), cached servers in `~/.blip/servers.json`, and update cache in `~/.blip/update.json`. On Unix, `~/.blip/` is `0700` and state files are `0600`.
 - **Zero telemetry:** No analytics or accounts. Network calls are limited to speed test endpoints and the optional GitHub Releases check (`BLIP_NO_UPDATE_CHECK=1` to disable). Schema migrations are idempotent and non-destructive.
 
 ---

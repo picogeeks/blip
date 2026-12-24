@@ -177,6 +177,7 @@ fn main() {
             settings.no_color,
             &settings.theme,
             args.server.as_deref(),
+            args.unit.as_deref(),
         );
         std::process::exit(code);
     }

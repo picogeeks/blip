@@ -220,6 +220,138 @@ pub fn terminal_supports_unicode() -> bool {
         .eq_ignore_ascii_case("dumb")
 }
 
+/// Speed display unit mode for TUI and CLI history views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpeedUnit {
+    #[default]
+    Mbps,
+    Auto,
+}
+
+impl SpeedUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpeedUnit::Mbps => "mbps",
+            SpeedUnit::Auto => "auto",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mbps" | "m" | "fixed" => Some(SpeedUnit::Mbps),
+            "auto" | "a" | "scaled" => Some(SpeedUnit::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            SpeedUnit::Mbps => SpeedUnit::Auto,
+            SpeedUnit::Auto => SpeedUnit::Mbps,
+        }
+    }
+}
+
+/// Format a speed (given in Mbps) as `(number_str, unit_str)` for the chosen [`SpeedUnit`].
+/// `compact = true` returns short units (`K`, `M`, `G`, `T`); `false` returns (`Kbps`, `Mbps`, `Gbps`, `Tbps`).
+pub fn format_speed_parts(mbps: f64, unit: SpeedUnit, compact: bool) -> (String, &'static str) {
+    let mbps = if mbps.is_finite() && mbps >= 0.0 {
+        mbps
+    } else {
+        0.0
+    };
+    match unit {
+        SpeedUnit::Mbps => {
+            let num = if mbps >= 1000.0 {
+                format!("{mbps:.1}")
+            } else {
+                format!("{mbps:.2}")
+            };
+            (num, if compact { "M" } else { "Mbps" })
+        }
+        SpeedUnit::Auto => {
+            if mbps < 1.0 && mbps > 0.0 {
+                let kbps = mbps * 1000.0;
+                let num = if kbps >= 100.0 {
+                    format!("{kbps:.1}")
+                } else {
+                    format!("{kbps:.2}")
+                };
+                (num, if compact { "K" } else { "Kbps" })
+            } else if mbps < 1000.0 {
+                (format!("{mbps:.2}"), if compact { "M" } else { "Mbps" })
+            } else if mbps < 1_000_000.0 {
+                let gbps = mbps / 1000.0;
+                let num = if gbps >= 100.0 {
+                    format!("{gbps:.1}")
+                } else {
+                    format!("{gbps:.2}")
+                };
+                (num, if compact { "G" } else { "Gbps" })
+            } else {
+                let tbps = mbps / 1_000_000.0;
+                let num = if tbps >= 100.0 {
+                    format!("{tbps:.1}")
+                } else {
+                    format!("{tbps:.2}")
+                };
+                (num, if compact { "T" } else { "Tbps" })
+            }
+        }
+    }
+}
+
+/// Format a speed (given in Mbps) right-aligned into `width` characters without ever overflowing.
+///
+/// Recommended widths for full 100 Gbps (`100000.0 Mbps`) support without skew:
+/// - compact (`compact = true`): width `10` (e.g. `100000.0 M` = 10 chars)
+/// - wide (`compact = false`): width `13` (e.g. `100000.0 Mbps` = 13 chars)
+pub fn format_speed_cell(mbps: f64, unit: SpeedUnit, compact: bool, width: usize) -> String {
+    let (num, u) = format_speed_parts(mbps, unit, compact);
+    let candidate = format!("{num} {u}");
+    if candidate.chars().count() <= width {
+        return format!("{candidate:>width$}");
+    }
+    let int_cand = format!("{:.0} {u}", mbps.max(0.0));
+    if matches!(unit, SpeedUnit::Mbps) && int_cand.chars().count() <= width {
+        return format!("{int_cand:>width$}");
+    }
+    let (anum, au) = format_speed_parts(mbps, SpeedUnit::Auto, compact);
+    let auto_cand = format!("{anum} {au}");
+    format!("{auto_cand:>width$}")
+}
+
+/// Format a single transferred volume (given in MB) into at most 4 chars for compact pair columns.
+/// - `<= 9999 MB`: rounded MB (`500`, `1796`, `9999`)
+/// - `< 999.5 GB`: GB (`10G`, `125G`, `999G`)
+/// - `>= 999.5 GB`: TB (`1.0T`, `12T`)
+pub fn format_mb_short(mb: f64) -> String {
+    let mb = if mb.is_finite() && mb >= 0.0 { mb } else { 0.0 };
+    let rounded = mb.round();
+    if rounded <= 9999.0 {
+        format!("{rounded:.0}")
+    } else if mb < 999_500.0 {
+        let gb = (mb / 1000.0).round();
+        format!("{gb:.0}G")
+    } else {
+        let tb = mb / 1_000_000.0;
+        if tb < 9.95 {
+            format!("{tb:.1}T")
+        } else {
+            format!("{tb:.0}T")
+        }
+    }
+}
+
+/// Format a `down/up` transfer-size pair into a fixed 9-char cell (`{:>4}/{:<4}`).
+pub fn format_mb_pair_cell(down_mb: f64, up_mb: f64) -> String {
+    format!(
+        "{:>4}/{:<4}",
+        format_mb_short(down_mb),
+        format_mb_short(up_mb)
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SizePreset {
     pub label: &'static str,

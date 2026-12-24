@@ -9,8 +9,9 @@ use serde::Serialize;
 
 use crate::bufferbloat::{compute_blip_score, compute_suitability, explain_glossary, Rating};
 use crate::constants::{
-    build_logo_lines, format_edge_node, iface_media_type, mask_iface_ascii, render_thick_bar,
-    split_legacy_iface_vpn, to_ascii, MASK_ASCII, SIZE_PRESETS, VERSION,
+    build_logo_lines, format_edge_node, format_mb_pair_cell, format_speed_cell, format_speed_parts,
+    iface_media_type, mask_iface_ascii, render_thick_bar, split_legacy_iface_vpn, to_ascii,
+    SpeedUnit, MASK_ASCII, SIZE_PRESETS, VERSION,
 };
 use crate::engine::{SpeedTestRunner, TestError, TestOptions, TestPhase};
 use crate::export::{atomic_write_file, render_export, ExportFormat};
@@ -179,6 +180,14 @@ pub struct CliArgs {
 
     #[arg(long = "theme", value_parser = THEME_ORDER, help = "Color theme")]
     pub theme: Option<String>,
+
+    #[arg(
+        long = "unit",
+        value_parser = ["mbps", "auto"],
+        value_name = "UNIT",
+        help = "Speed display unit for --history (mbps or auto; overrides saved TUI preference)"
+    )]
+    pub unit: Option<String>,
 
     #[arg(
         long = "no-color",
@@ -1557,6 +1566,7 @@ pub fn run_cli_history_export_stdout(
     0
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_cli_history(
     limit: usize,
     privacy: bool,
@@ -1565,14 +1575,27 @@ pub fn run_cli_history(
     no_color: bool,
     theme: &str,
     server_filter: Option<&str>,
+    unit_override: Option<&str>,
 ) -> i32 {
     let is_tty = std::io::stdout().is_terminal();
     let use_color = is_tty && !no_color && std::env::var("NO_COLOR").is_err() && !as_json;
     let out = CliPrinter::new(use_color, is_tty, theme);
 
-    let raw_rows = HistoryStore::open(db_path)
-        .and_then(|s| s.fetch_all())
-        .unwrap_or_default();
+    let (raw_rows, saved_unit) = match HistoryStore::open(db_path) {
+        Ok(s) => {
+            let rows = s.fetch_all().unwrap_or_default();
+            let u = s
+                .get_pref("speed_unit")
+                .as_deref()
+                .and_then(SpeedUnit::parse)
+                .unwrap_or_default();
+            (rows, u)
+        }
+        Err(_) => (Vec::new(), SpeedUnit::default()),
+    };
+    let unit = unit_override
+        .and_then(SpeedUnit::parse)
+        .unwrap_or(saved_unit);
     let all_rows = filter_history_by_server(&raw_rows, server_filter);
     let shown_rows = if limit > 0 {
         &all_rows[..all_rows.len().min(limit)]
@@ -1767,30 +1790,33 @@ pub fn run_cli_history(
         return 0;
     }
 
+    let (avg_dn, avg_du) = format_speed_parts(avg_d, unit, false);
+    let (avg_un, avg_uu) = format_speed_parts(avg_u, unit, false);
+    let (peak_n, peak_u) = format_speed_parts(peak_d, unit, false);
     let stats_line = format!(
         "{}{}{}{}{}{}{}{}{}",
         out.style(&format!("Runs: {}", all_rows.len()), &["white", "bold"]),
         out.style("  •  ", &["muted"]),
         out.style(&format!("Showing: {}", formatted.len()), &["muted"]),
         out.style("  •  ", &["muted"]),
-        out.style(&format!("Avg ↓: {avg_d:.2} Mbps"), &["down", "bold"]),
+        out.style(&format!("Avg ↓: {avg_dn} {avg_du}"), &["down", "bold"]),
         out.style("  •  ", &["muted"]),
-        out.style(&format!("Avg ↑: {avg_u:.2} Mbps"), &["up", "bold"]),
+        out.style(&format!("Avg ↑: {avg_un} {avg_uu}"), &["up", "bold"]),
         out.style("  •  ", &["muted"]),
-        out.style(&format!("Peak ↓: {peak_d:.2} Mbps"), &["down"]),
+        out.style(&format!("Peak ↓: {peak_n} {peak_u}"), &["down"]),
     );
     println!("{stats_line}");
-    println!("{}", out.style(&"─".repeat(102), &["muted"]));
+    println!("{}", out.style(&"─".repeat(108), &["muted"]));
 
     let header = format!(
-        "{:>4}  {:<16}  {:>8}  {:>11}  {:>11}  {:>7}  {:<14}  {:<8}  {}",
-        "#", "Date & Time", "Ping", "Down", "Up", "Size", "Interface", "VPN", "ISP & Location"
+        "{:>4}  {:<16}  {:>8}  {:>13}  {:>13}  {:>9}  {:<14}  {:<8}  {}",
+        "#", "Date & Time", "Ping", "Down", "Up", "Size(MB)", "Interface", "VPN", "ISP & Location"
     );
     println!("{}", out.style(&header, &["muted", "bold"]));
-    println!("{}", out.style(&"─".repeat(102), &["muted"]));
+    println!("{}", out.style(&"─".repeat(108), &["muted"]));
 
     for item in &formatted {
-        let size_str = format!("{:.0}/{:.0}M", item.down_mb, item.up_mb);
+        let size_str = format_mb_pair_cell(item.down_mb, item.up_mb);
         let iface_raw = if privacy {
             item.iface
                 .as_deref()
@@ -1820,18 +1846,21 @@ pub fn run_cli_history(
             out.style(&format!("{:<16}", item.tested_at), &["white"]),
             out.style(&format!("{:>5.1} ms", item.ping_ms), &["warn"]),
             out.style(
-                &format!("{:>6.2} Mbps", item.download_mbps),
+                &format_speed_cell(item.download_mbps, unit, false, 13),
                 &["down", "bold"]
             ),
-            out.style(&format!("{:>6.2} Mbps", item.upload_mbps), &["up", "bold"]),
-            out.style(&format!("{size_str:>7}"), &["muted"]),
+            out.style(
+                &format_speed_cell(item.upload_mbps, unit, false, 13),
+                &["up", "bold"]
+            ),
+            out.style(&size_str, &["muted"]),
             out.style(&format!("{iface_str:<14}"), &["accent"]),
             out.style(&format!("{vpn_str:<8}"), &["accent"]),
             out.style(&isp_loc, &["white"]),
         );
     }
 
-    println!("{}", out.style(&"─".repeat(102), &["muted"]));
+    println!("{}", out.style(&"─".repeat(108), &["muted"]));
     println!("{}", out.style("by picogeeks", &["muted"]));
     0
 }

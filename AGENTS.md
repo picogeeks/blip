@@ -33,6 +33,12 @@
   - Guard all SQLite operations in `HistoryStore` with `Arc<Mutex<Connection>>`.
 - **Supported Platforms:** All features must work across **macOS and Linux** (`x86_64` and `aarch64` / `arm64`) and **Windows** (`x86_64`).
 - **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--cli`, `--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--history`, `--export`, `--list-servers`, `--doctor`, `--check-update`, `--changelog`, `--explain`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, `--no-unicode`, and `--db` consistent where applicable).
+- **Doc & Surface Sync Checklist:** Whenever adding, removing, or renaming a TUI keybinding, CLI flag, or persisted `preferences` key, update every applicable surface in the same change:
+  - Help & Guide modal (`[?]` in `src/tui.rs`) for TUI keybindings and workflows
+  - Man page (`man/blip.1`) under `.SH OPTIONS` / `.SH TUI KEYBINDINGS` / `.SH CONFIGURATION`
+  - `README.md` (feature bullets, keybindings/CLI flags tables, config/storage preference lists)
+  - `CHANGELOG.md` (under the active version heading)
+  - `AGENTS.md` (keybindings, `preferences` keys, and CLI mode lists)
 
 ---
 
@@ -126,7 +132,7 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
 
 ### SQLite Storage (`~/.blip/history.db`)
 - Table `results`: `id`, `tested_at`, `ping_ms`, `download_mbps`, `upload_mbps`, `isp`, `location`, `ip`, `iface`, `vpn`, `down_mb`, `up_mb`, `edge`, `server`, `jitter_ms`, `packet_loss_pct`, `ping_min_ms`, `ping_max_ms`, `loss_source`, `down_latency_ms`, `up_latency_ms`, `bufferbloat_grade`, `down_lat_mean_ms`, `down_lat_p95_ms`, `down_lat_max_ms`, `down_lat_jitter_ms`, `up_lat_mean_ms`, `up_lat_p95_ms`, `up_lat_max_ms`, `up_lat_jitter_ms`, `gw_idle_ms`, `gw_down_ms`, `gw_up_ms`, `diagnosis`.
-- Table `preferences`: `key`, `value` (persists TUI `size`, `privacy`, `theme`, `trends_mode`, `server`, `glyphs`, `text_weight`).
+- Table `preferences`: `key`, `value` (persists TUI `size`, `privacy`, `theme`, `trends_mode`, `server`, `glyphs`, `text_weight`, `speed_unit`).
 - Any new columns must be added via idempotent `ALTER TABLE` checks in `HistoryStore::init_and_migrate()` so existing user databases upgrade seamlessly.
 
 ### Update Check & Changelog (`~/.blip/update.json`, `CHANGELOG.md`)
@@ -172,6 +178,7 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
   - `C`: Cycle color theme (`THEME_ORDER`, 10 themes)
   - `N`: Cycle glyph mode (`Unicode` / `Nerd Font` / `ASCII`, persisted in `preferences`)
   - `W`: Cycle text weight (`Crisp` / `Soft` / `Light`, persisted in `preferences`)
+  - `M`: Toggle speed units (`Mbps` / `Auto`, persisted in `preferences` as `speed_unit`)
   - `P`: Toggle Privacy Mode
   - `D`: Delete selected run from SQLite (opens confirmation modal; `Y`/`Enter` confirm, `N`/`Esc` cancel)
   - `?`: Open tabbed Help & Guide modal (`Keys`, `Metrics`, `Tips & CLI`)
