@@ -20,7 +20,7 @@
 - [ ] `cargo fmt --check`
 - [ ] `cargo clippy --all-targets -- -D warnings`
 - [ ] `python3 scripts/verify_release.py` *(if touching update checker, changelog, or server switching)*
-- [ ] `python3 scripts/benchmark.py` *(if touching speed-test engine or measurement math)*
+- [ ] `python3 blip-bench/stage1_synthetic.py --assert` *(if touching speed-test engine or measurement math; plus `sudo python3 blip-bench/stage2_netem.py --assert` on Linux)*
 
 ## Checklist
 

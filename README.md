@@ -41,7 +41,7 @@ blip
 blip --cli
 ```
 
-> **Tip:** On **2–10+ Gbps** links, pass `--max-bytes 5000` (up to `10000` MB) to raise the default safety ceiling — see [How It Works](#how-it-works). Versions before **`v0.9.0`** used a single stream; upgrade for the adaptive multi-stream engine ([#29](https://github.com/picogeeks/blip/issues/29)).
+> **Tip:** On **`>= 1 Gbps`** links, `blip` automatically scales up to `16` streams and stretches its safety byte ceiling up to `10 GB` (override anytime with `--max-bytes` or `--streams`). See [How It Works](#how-it-works). Versions before **`v0.9.0`** used a single stream; upgrade for the adaptive multi-stream engine ([#29](https://github.com/picogeeks/blip/issues/29)).
 
 <details>
 <summary>Table of Contents</summary>
@@ -103,7 +103,7 @@ Detects your OS/CPU, verifies SHA-256, clears macOS quarantine, installs the `bl
 ```bash
 # Custom install directory and a pinned release
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \
-  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.10.2 bash
+  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.11.0 bash
 
 # Preview the detected platform, URLs, and shell PATH targets
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash -s -- --dry-run
@@ -137,7 +137,7 @@ irm https://github.com/picogeeks/blip/releases/latest/download/install.ps1 | iex
 To pin a specific release:
 
 ```powershell
-$env:BLIP_VERSION = "v0.10.2"
+$env:BLIP_VERSION = "v0.11.0"
 irm "https://github.com/picogeeks/blip/releases/download/$env:BLIP_VERSION/install.ps1" | iex
 ```
 
@@ -493,7 +493,7 @@ Override the path with `BLIP_CONFIG`. Precedence is **CLI flag > env var > confi
 1. **Metadata** — `GET /meta` on `speed.cloudflare.com` fetches ISP/ASN, location, public IP, and edge `colo` (falling back to `ipinfo.io` if blocked).
 2. **Latency & Jitter** — 1 warmup + 16 paced HTTP probes (`>=50 ms` cadence) on a warm keep-alive TLS socket (subtracting Cloudflare `Server-Timing` overhead) report median, min, max RTT, and jitter.
 3. **Packet Loss (Idle & Loaded)** — On Cloudflare, runs pure-Rust **RFC 5389 UDP STUN** probes (`stun.cloudflare.com:3478`, `200` / `400` packets for `0.5%` / `0.25%` precision) concurrently with idle probes plus background **loaded UDP loss** (`down_loss_pct` / `up_loss_pct`) during transfers. Automatically falls back to **OS ICMP** (native Win32 `IcmpSendEcho` on Windows, `ping` on Unix for `50` / `100` probes at `0.1s` / `0.2s`) and then HTTP probe loss if blocked.
-4. **Adaptive Multi-Stream Transfer** — Each download and upload phase starts with `2` parallel TLS/HTTP streams and scales up to `4` (15–100 Mbps), `6` (100–500 Mbps), `8` (500–1500 Mbps), `12` (1.5–3 Gbps), or `16` streams (`>=3 Gbps`) over a time-bounded window (`4s`/`8s`/`12s`, or `--duration`) with `1 MB` I/O buffers and an auto-stretched safety ceiling on `>=1 Gbps` links (unless `--max-bytes` is explicitly set). Downloads sample every `100 ms` via lock-free atomic counters (excluding handshake and slow-start warmup, scaling Cloudflare chunks `50 → 100 → 250 MB`, and computing a 10% trimmed mean); uploads send incompressible `xorshift64` payloads (`128 KB`–`16 MB` staggered chunks) and compute steady-state throughput via OLS regression over server-confirmed (`HTTP 200 OK`) chunk arrivals.
+4. **Adaptive Multi-Stream Transfer** — Each download and upload phase starts with `2` parallel TLS/HTTP streams and scales up to `4` (8–100 Mbps), `6` (100–500 Mbps), `8` (500–1500 Mbps), `12` (1.5–3 Gbps), or `16` streams (`>=3 Gbps`) over a time-bounded window (`4s`/`8s`/`12s`, or `--duration`) with `1 MB` I/O buffers and an auto-stretched safety ceiling on `>=1 Gbps` links (unless `--max-bytes` is explicitly set). Downloads sample every `100 ms` via lock-free atomic counters (excluding handshake and slow-start warmup, scaling Cloudflare chunks `50 → 100 → 250 MB`, and computing a 10% trimmed mean); uploads send incompressible `xorshift64` payloads (`128 KB`–`16 MB` staggered chunks) and compute steady-state throughput via OLS regression over server-confirmed (`HTTP 200 OK`) chunk arrivals.
 5. **Loaded Latency, Saturation Guard, & `blip Score`** — A 6-worker fixed-cadence pool of pre-warmed keep-alive probes (`150 ms` normal / `100 ms` soak, `5s` timeout, warmup synced with stream scaling) measures RTT under load without length-biased under-sampling of spikes to compute Waveform-aligned `A+`–`F` grades, `p95` tail-spike alerts, `--plan` ≥75% saturation confidence checks, streaming local gateway diagnosis, and App Readiness ratings.
 6. **Fallback** — On Cloudflare HTTP 403 / WAF block, metadata switches to `ipinfo.io`, download to `nbg1-speed.hetzner.com`, and upload to `postman-echo.com`.
 7. **Interface & VPN Detection** — Physical links (`en*`, `eth*`, `wl*`, `wwan*`) and tunnel interfaces (`utun`, `tun`, `tap`, `wg`, `tailscale`, `ppp`, `ipsec`, `zt`, `nordlynx`, `proton`, `mullvad`) are reported separately; split-tunnel VPNs are shown only when they are the default route or hold a routable IPv4 address.

@@ -193,7 +193,7 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
   - Run `cargo build --release` when verifying release artifacts.
   - Run `python3 scripts/verify_release.py` (offline mock-server + all 10 update channels; pass `--live` for live Cloudflare/Hetzner/LibreSpeed checks).
   - Smoke-test CLI modes safely using `./target/release/blip --doctor --offline --no-color` and `./target/release/blip --history --json --db /tmp/blip-test.db`.
-  - Benchmark accuracy and system load (CPU %, Peak RAM) against reference CLIs via `python3 scripts/benchmark.py` (outputs in `benchmarks/` are gitignored).
+  - Benchmark engine accuracy via `python3 blip-bench/stage1_synthetic.py --assert` (Stage 1 synthetic gate), `sudo python3 blip-bench/stage2_netem.py --assert` (Stage 2 Linux kernel `tc netem` vs `iperf3`/`irtt`), and `python3 blip-bench/stage3_field.py` (Stage 3 multi-CLI comparison; local outputs in `benchmarks/` are gitignored).
 - **Update Checker & Doctor Tests Must Be Offline:**
   - Unit tests must never hit the network or touch `~/.blip/history.db`, `~/.blip/config.json`, or `~/.blip/update.json`. Always use `tempfile::TempDir`, local `TcpListener` mocks, and `--offline` for `run_doctor()`.
 - **Cancellation Guardrail:**
