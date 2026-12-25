@@ -61,7 +61,7 @@ This document provides a high-level map of the `blip` codebase so contributors c
 ### Supporting Directories
 - `tests/cli_tests.rs` — End-to-end binary integration tests.
 - `scripts/verify_release.py` — Offline (and optional `--live`) end-to-end verifier covering update channels, changelog, and server switching.
-- `scripts/benchmark.py` — Cross-platform benchmark harness comparing `blip` against reference speed-test CLIs.
+- `blip-bench/` — Self-contained 3-Stage Benchmark Suite (`stage1_synthetic.py`, `stage2_netem.py`, `stage3_field.py`) comparing `blip` against synthetic truth, Linux kernel `tc netem` + `iperf3`, and reference CLIs.
 - `packaging/`, `npm/`, `install.sh`, `install.ps1` — Distribution manifests and installers.
 - `docs/` — Methodology (`methodology.md`), domain glossary (`glossary.md`), and release playbook (`RELEASING.md`).
 

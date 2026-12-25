@@ -1,6 +1,6 @@
 {
   "name": "@picogeeks/blip-speedtest",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "A fast, self-contained internet speed test TUI + CLI for your terminal",
   "license": "MIT",
   "author": "Soumitri Pattnaik <hello@picogeeks.com>",
@@ -41,9 +41,9 @@
     "node": ">=16"
   },
   "optionalDependencies": {
-    "@picogeeks/blip-speedtest-darwin-arm64": "0.10.2",
-    "@picogeeks/blip-speedtest-darwin-x64": "0.10.2",
-    "@picogeeks/blip-speedtest-linux-x64": "0.10.2",
-    "@picogeeks/blip-speedtest-linux-arm64": "0.10.2"
+    "@picogeeks/blip-speedtest-darwin-arm64": "0.11.0",
+    "@picogeeks/blip-speedtest-darwin-x64": "0.11.0",
+    "@picogeeks/blip-speedtest-linux-x64": "0.11.0",
+    "@picogeeks/blip-speedtest-linux-arm64": "0.11.0"
   }
 }

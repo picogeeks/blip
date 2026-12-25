@@ -12,6 +12,10 @@ pub const VERSION: &str = match option_env!("BLIP_BUILD_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// Measurement methodology generation tag emitted in JSON exports and tracked in
+/// `docs/methodology.md` so historical runs stay comparable across engine upgrades.
+pub const METHODOLOGY_VERSION: &str = "M3";
+
 pub const UNICODE_LOGO_DOTS: [&str; 4] = ["·", "▪", "■", "▪"];
 pub const ASCII_LOGO_DOTS: [&str; 4] = ["*", "o", "O", "o"];
 

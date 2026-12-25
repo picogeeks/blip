@@ -7,11 +7,13 @@ use crate::theme::{normalize_theme_name, THEME_ORDER};
 
 pub const CONFIG_ENV: &str = "BLIP_CONFIG";
 pub const THEME_ENV: &str = "BLIP_THEME";
-pub const CONFIG_KEYS: [&str; 13] = [
+pub const CONFIG_KEYS: [&str; 15] = [
     "size",
     "duration",
     "streams",
     "max_bytes",
+    "plan_down_mbps",
+    "plan_up_mbps",
     "privacy",
     "color",
     "unicode",
@@ -42,6 +44,8 @@ pub struct ConfigData {
     pub duration: Option<u64>,
     pub streams: Option<usize>,
     pub max_bytes: Option<u64>,
+    pub plan_down_mbps: Option<f64>,
+    pub plan_up_mbps: Option<f64>,
     pub privacy: Option<bool>,
     pub color: Option<bool>,
     pub unicode: Option<bool>,
@@ -59,6 +63,8 @@ pub struct ResolvedSettings {
     pub duration: Option<u64>,
     pub streams: Option<usize>,
     pub max_bytes: Option<u64>,
+    pub plan_down_mbps: Option<f64>,
+    pub plan_up_mbps: Option<f64>,
     pub db: PathBuf,
     pub privacy: bool,
     pub no_color: bool,
@@ -74,6 +80,8 @@ pub struct CliOverrides {
     pub duration: Option<u64>,
     pub streams: Option<usize>,
     pub max_bytes: Option<u64>,
+    pub plan_down_mbps: Option<f64>,
+    pub plan_up_mbps: Option<f64>,
     pub db: Option<PathBuf>,
     pub privacy: Option<bool>,
     pub no_color: Option<bool>,
@@ -204,6 +212,28 @@ pub fn load_config(path: Option<&Path>) -> (ConfigData, Vec<String>) {
                     issues.push("max_bytes (MB) must be an integer between 10 and 10000".to_string());
                 }
             }
+            "plan_down_mbps" => {
+                if let Some(n) = value.as_f64() {
+                    if n.is_finite() && (0.5..=100_000.0).contains(&n) {
+                        settings.plan_down_mbps = Some(n);
+                    } else {
+                        issues.push("plan_down_mbps must be between 0.5 and 100000".to_string());
+                    }
+                } else {
+                    issues.push("plan_down_mbps must be a number between 0.5 and 100000".to_string());
+                }
+            }
+            "plan_up_mbps" => {
+                if let Some(n) = value.as_f64() {
+                    if n.is_finite() && (0.5..=100_000.0).contains(&n) {
+                        settings.plan_up_mbps = Some(n);
+                    } else {
+                        issues.push("plan_up_mbps must be between 0.5 and 100000".to_string());
+                    }
+                } else {
+                    issues.push("plan_up_mbps must be a number between 0.5 and 100000".to_string());
+                }
+            }
             "privacy" => match value.as_bool() {
                 Some(b) => settings.privacy = Some(b),
                 None => issues.push("privacy must be true or false".to_string()),
@@ -324,6 +354,8 @@ pub fn resolve_settings(cli: &CliOverrides, config: &ConfigData) -> ResolvedSett
         .max_bytes
         .or_else(|| env_u64("BLIP_MAX_BYTES", 10, 10_000))
         .or(config.max_bytes);
+    let plan_down_mbps = cli.plan_down_mbps.or(config.plan_down_mbps);
+    let plan_up_mbps = cli.plan_up_mbps.or(config.plan_up_mbps);
     let db = cli
         .db
         .clone()
@@ -342,6 +374,8 @@ pub fn resolve_settings(cli: &CliOverrides, config: &ConfigData) -> ResolvedSett
         duration,
         streams,
         max_bytes,
+        plan_down_mbps,
+        plan_up_mbps,
         db,
         privacy,
         no_color,

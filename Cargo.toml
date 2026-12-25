@@ -1,6 +1,6 @@
 [package]
 name = "blip-speedtest"
-version = "0.10.2"
+version = "0.11.0"
 edition = "2021"
 description = "A fast internet speed test TUI + CLI for your terminal"
 license = "MIT"
@@ -12,11 +12,15 @@ categories = ["command-line-utilities", "network-programming"]
 exclude = [
     "assets/*",
     "!assets/blip.svg",
+    "benchmarks/",
+    "blip-bench/",
     "npm/",
     "packaging/",
     "docs/",
+    "scripts/",
     ".github/",
     "install.sh",
+    "install.ps1",
     "pyproject.toml",
     "dist-wheels/",
     "ROLLOUT.md",

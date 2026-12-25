@@ -296,8 +296,9 @@ Upload: 89.12 Mbps
 ```json
 {
   "ok": true,
-  "version": "0.10.2",
-  "tested_at": "2026-12-24 11:20",
+  "version": "0.11.0",
+  "methodology_version": "M3",
+  "tested_at": "2026-12-25 11:20",
   "privacy_mode": false,
   "saved": false,
   "db_path": null,
@@ -306,7 +307,9 @@ Upload: 89.12 Mbps
   "ping_max_ms": 16.4,
   "jitter_ms": 1.1,
   "packet_loss_pct": 0.0,
-  "loss_source": "icmp",
+  "down_loss_pct": 0.0,
+  "up_loss_pct": 0.0,
+  "loss_source": "udp",
   "down_latency_ms": 19.6,
   "up_latency_ms": 22.1,
   "blip_score": "A",
@@ -314,6 +317,14 @@ Upload: 89.12 Mbps
   "up_bloat_ms": 7.9,
   "p95_bloat_ms": 11.2,
   "tail_spike": false,
+  "saturation": {
+    "confident": true,
+    "down_pct_of_plan": 81.9,
+    "up_pct_of_plan": 89.1,
+    "down_steady_secs": 6.4,
+    "up_steady_secs": 6.5,
+    "warnings": []
+  },
   "download_mbps": 245.67,
   "upload_mbps": 89.12,
   "down_mb": 241.5,
@@ -379,12 +390,13 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | `--history [N]` | `20` | Print saved test history from SQLite to `stdout` (`0` for all runs) |
 | `--export PATH` | — | Export saved history atomically to `PATH` (`.csv`, `.json`, or `.md`; respects `--history`, `--server`, `--privacy`, `--db`) |
 | `--md` | `false` | Output history as a Markdown table (use with `--history` or `--export`) |
-| `--bufferbloat` | `false` | Run full bufferbloat soak test with gateway diagnosis (router/Wi-Fi vs. ISP) |
+| `--bufferbloat` | `false` | Run full bufferbloat soak test (`12s+`, `med/mean/p95/max` stats, gateway diagnosis) |
+| `--plan DOWN[/UP]` | — | Expected ISP plan speed in Mbps (e.g. `300` or `300/100`) for ≥75% bufferbloat saturation verification |
 | `--explain` | `false` | Print metrics, `blip Score`, and formula glossary to `stdout` and exit |
 | `-s`, `--size {25,50,100}` | `50` | Test preset (legacy MB alias: `25` = Quick 4s, `50` = Standard 8s, `100` = Extended 12s) |
 | `--duration SECS` | preset | Target duration per transfer phase in seconds (`2`–`60`) |
-| `--streams N` | `auto` | Parallel TCP streams per phase (`1`–`16`; default: adaptive auto) |
-| `--max-bytes MB` | preset | Maximum transfer ceiling per phase in MB (`10`–`10000`) |
+| `--streams N` | `auto` | Parallel TCP streams per phase (`1`–`16`; default: adaptive auto up to 16 streams) |
+| `--max-bytes MB` | preset | Maximum transfer ceiling per phase in MB (`10`–`10000`; auto-stretches on `>=1 Gbps` unless explicit) |
 | `-p`, `--privacy` | `false` | Enable Privacy Mode (redact ISP, location, IPs, device, VPN, edge) |
 | `--no-privacy` | — | Disable Privacy Mode even when the config file enables it |
 | `--no-save` | `false` | Do not save the CLI test result to SQLite history (CLI mode only) |
@@ -394,6 +406,7 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | `--no-color` / `--color` | auto | Force ANSI colors off or on |
 | `--no-unicode` / `--unicode` | auto | Force ASCII or Unicode boxes, bars, and glyphs |
 | `--server VALUE` | `cloudflare` | Test server name, hostname, ID, or URL (`https://...`) |
+| `--fastest` | `false` | Probe up to 10 candidate servers in parallel and pick the lowest-RTT healthy node (conflicts with `--server`) |
 | `--country COUNTRY` | — | Select a test server by country code or name (e.g., `BE`, `DE`, `Germany`) |
 | `--list-servers` | `false` | List available test servers (filter with `--country`, supports `--json`) and exit |
 | `--expect-edge IATA` | — | Warn on `stderr` and set `"edge_matched"` in JSON if Cloudflare edge IATA differs (e.g., `BOM`) |
@@ -412,6 +425,9 @@ By default, `blip` tests against `speed.cloudflare.com` (Anycast). You can also 
 
 ```bash
 blip --list-servers --country Germany
+blip --fastest                         # Probe up to 10 nodes in parallel and pick lowest RTT
+blip --fastest --country DE            # Fastest node in Germany
+blip --bufferbloat --plan 300/100      # Bufferbloat soak + >=75% plan saturation guard
 blip --country BE
 blip --server nuremberg
 blip --server https://speed.example.org/           # LibreSpeed base URL
@@ -432,6 +448,8 @@ Override the path with `BLIP_CONFIG`. Precedence is **CLI flag > env var > confi
   "duration": 8,
   "streams": "auto",
   "max_bytes": 1000,
+  "plan_down_mbps": 300,
+  "plan_up_mbps": 100,
   "privacy": false,
   "color": true,
   "unicode": true,
@@ -458,7 +476,7 @@ Override the path with `BLIP_CONFIG`. Precedence is **CLI flag > env var > confi
 }
 ```
 
-- `size`: `25`, `50`, or `100` • `duration`: `2`–`60`s • `streams`: `"auto"` or `1`–`16` • `max_bytes`: `10`–`10000` MB • `update_interval`: seconds or `30s`/`15m`/`24h`/`7d` • `theme`: any built-in name (or `BLIP_THEME`).
+- `size`: `25`, `50`, or `100` • `duration`: `2`–`60`s • `streams`: `"auto"` or `1`–`16` • `max_bytes`: `10`–`10000` MB • `plan_down_mbps` / `plan_up_mbps`: `0.5`–`100000` Mbps (optional ISP plan speeds for saturation guard) • `update_interval`: seconds or `30s`/`15m`/`24h`/`7d` • `theme`: any built-in name (or `BLIP_THEME`).
 - Unknown or invalid keys are reported on `stderr` and skipped so a bad config never blocks `blip`.
 - Omitting `unicode` auto-detects (`TERM=dumb` → ASCII); `BLIP_NO_UNICODE=1` forces ASCII. `--no-privacy`, `--color`, and `--unicode` override config for a single run.
 
@@ -473,14 +491,14 @@ Override the path with `BLIP_CONFIG`. Precedence is **CLI flag > env var > confi
 ## How It Works
 
 1. **Metadata** — `GET /meta` on `speed.cloudflare.com` fetches ISP/ASN, location, public IP, and edge `colo` (falling back to `ipinfo.io` if blocked).
-2. **Latency & Jitter** — 1 warmup + 10 timed HTTP probes on a warm keep-alive TLS socket (subtracting Cloudflare `Server-Timing` overhead) report median, min, max RTT, and jitter.
-3. **Packet Loss** — Runs OS ICMP `ping` (no root required) for wire-level loss, falling back automatically to HTTP probe loss if ICMP is blocked or unavailable.
-4. **Adaptive Multi-Stream Transfer** — Each download and upload phase starts with `2` parallel TLS/HTTP streams and scales up to `4` (15–100 Mbps), `6` (100–500 Mbps), or `8` streams (>500 Mbps) over a time-bounded window (`4s`/`8s`/`12s`, or `--duration`) capped by `--max-bytes`. Sampling runs every `100ms` via lock-free atomic counters, excluding handshake and initial slow-start warmup (10% trimmed mean on downloads; post-warmup delta bytes on uploads; incompressible payloads with `512 KB`–`16 MB` chunks on uploads).
-5. **Loaded Latency & `blip Score`** — Background probes (5s timeout) measure RTT under both download and upload load to compute Waveform-aligned `A+`–`F` grades, `p95` tail-spike alerts, local gateway diagnosis, and App Readiness ratings.
+2. **Latency & Jitter** — 1 warmup + 16 paced HTTP probes (`>=50 ms` cadence) on a warm keep-alive TLS socket (subtracting Cloudflare `Server-Timing` overhead) report median, min, max RTT, and jitter.
+3. **Packet Loss (Idle & Loaded)** — On Cloudflare, runs pure-Rust **RFC 5389 UDP STUN** probes (`stun.cloudflare.com:3478`, `200` / `400` packets for `0.5%` / `0.25%` precision) concurrently with idle probes plus background **loaded UDP loss** (`down_loss_pct` / `up_loss_pct`) during transfers. Automatically falls back to **OS ICMP** (native Win32 `IcmpSendEcho` on Windows, `ping` on Unix for `50` / `100` probes at `0.1s` / `0.2s`) and then HTTP probe loss if blocked.
+4. **Adaptive Multi-Stream Transfer** — Each download and upload phase starts with `2` parallel TLS/HTTP streams and scales up to `4` (15–100 Mbps), `6` (100–500 Mbps), `8` (500–1500 Mbps), `12` (1.5–3 Gbps), or `16` streams (`>=3 Gbps`) over a time-bounded window (`4s`/`8s`/`12s`, or `--duration`) with `1 MB` I/O buffers and an auto-stretched safety ceiling on `>=1 Gbps` links (unless `--max-bytes` is explicitly set). Downloads sample every `100 ms` via lock-free atomic counters (excluding handshake and slow-start warmup, scaling Cloudflare chunks `50 → 100 → 250 MB`, and computing a 10% trimmed mean); uploads send incompressible `xorshift64` payloads (`128 KB`–`16 MB` staggered chunks) and compute steady-state throughput via OLS regression over server-confirmed (`HTTP 200 OK`) chunk arrivals.
+5. **Loaded Latency, Saturation Guard, & `blip Score`** — A 6-worker fixed-cadence pool of pre-warmed keep-alive probes (`150 ms` normal / `100 ms` soak, `5s` timeout, warmup synced with stream scaling) measures RTT under load without length-biased under-sampling of spikes to compute Waveform-aligned `A+`–`F` grades, `p95` tail-spike alerts, `--plan` ≥75% saturation confidence checks, streaming local gateway diagnosis, and App Readiness ratings.
 6. **Fallback** — On Cloudflare HTTP 403 / WAF block, metadata switches to `ipinfo.io`, download to `nbg1-speed.hetzner.com`, and upload to `postman-echo.com`.
 7. **Interface & VPN Detection** — Physical links (`en*`, `eth*`, `wl*`, `wwan*`) and tunnel interfaces (`utun`, `tun`, `tap`, `wg`, `tailscale`, `ppp`, `ipsec`, `zt`, `nordlynx`, `proton`, `mullvad`) are reported separately; split-tunnel VPNs are shown only when they are the default route or hold a routable IPv4 address.
 
-See full formulas in [docs/methodology.md](docs/methodology.md) and metric definitions in [docs/glossary.md](docs/glossary.md), run `blip --explain`, or press `?` in the TUI.
+See full formulas & versioned changelog in [docs/methodology.md](docs/methodology.md), public accuracy benchmarks at [picogeeks.com/tools/blip/benchmarks](https://picogeeks.com/tools/blip/benchmarks) ([GitHub Pages](https://picogeeks.github.io/blip/benchmarks/)), and metric definitions in [docs/glossary.md](docs/glossary.md), or run `blip --explain` / press `?` in the TUI.
 
 ---
 

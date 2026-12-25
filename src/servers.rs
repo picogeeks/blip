@@ -1,13 +1,15 @@
 use std::fs;
+use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{blip_dir, CustomServerEntry};
-use crate::constants::{read_bounded_string, strip_terminal_escapes, USER_AGENT_BROWSER};
+use crate::constants::{read_bounded_string, strip_terminal_escapes, USER_AGENT_BROWSER, VERSION};
+use crate::engine::parse_server_timing_ms;
 
 const LIBRESPEED_SERVERS_URL: &str = "https://librespeed.org/backend-servers/servers.php";
 const SERVERS_CACHE_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -910,4 +912,134 @@ pub fn resolve_server(
     }
 
     Ok(ServerSpec::cloudflare())
+}
+
+/// Probe a single server's HTTP RTT (ms) with 1 warmup request (reusing keep-alive TLS)
+/// followed by 1 timed request, subtracting Cloudflare `Server-Timing` processing time if present.
+pub fn probe_server_rtt_ms(server: &ServerSpec, timeout: Duration) -> Option<f64> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .user_agent(USER_AGENT_BROWSER)
+        .build();
+
+    let call_once = |use_head: bool| -> Result<ureq::Response, Box<ureq::Error>> {
+        let req = match server.provider {
+            ProviderKind::Cloudflare => agent
+                .get(&server.ping_url)
+                .set("Accept", "*/*")
+                .set("Origin", "https://speed.cloudflare.com")
+                .set("Referer", "https://speed.cloudflare.com/")
+                .set("Cache-Control", "no-cache"),
+            ProviderKind::LibreSpeed => agent
+                .get(&server.ping_url)
+                .set("User-Agent", USER_AGENT_BROWSER),
+            ProviderKind::StaticHttp if use_head => agent
+                .head(&server.ping_url)
+                .set("User-Agent", &format!("blip/{VERSION}")),
+            ProviderKind::StaticHttp => agent
+                .get(&server.ping_url)
+                .set("User-Agent", &format!("blip/{VERSION}"))
+                .set("Range", "bytes=0-0"),
+        };
+        req.call().map_err(Box::new)
+    };
+
+    let mut use_head = false;
+    let warm = match call_once(false) {
+        Ok(r) => r,
+        Err(e)
+            if server.provider == ProviderKind::StaticHttp
+                && matches!(*e, ureq::Error::Status(405 | 416 | 501, _)) =>
+        {
+            use_head = true;
+            call_once(true).ok()?
+        }
+        Err(_) => return None,
+    };
+    let _ = std::io::copy(&mut warm.into_reader().take(4096), &mut std::io::sink());
+
+    let t0 = Instant::now();
+    let resp = call_once(use_head).ok()?;
+    let server_ms = resp
+        .header("server-timing")
+        .and_then(parse_server_timing_ms);
+    let _ = std::io::copy(&mut resp.into_reader().take(4096), &mut std::io::sink());
+    let raw_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let ms = match server_ms {
+        Some(srv) if srv >= 0.0 && srv < raw_ms => (raw_ms - srv).max(0.1),
+        _ => raw_ms,
+    };
+    Some(ms)
+}
+
+/// Probe up to 10 candidate servers in parallel (optionally filtered by country)
+/// and return the lowest-RTT healthy server along with ranked `(id, rtt_ms)` probes.
+pub fn pick_fastest_server(
+    catalog: &[ServerSpec],
+    country_filter: Option<&str>,
+) -> (ServerSpec, Vec<(String, f64)>) {
+    const MAX_CANDIDATES: usize = 10;
+
+    let mut candidates: Vec<ServerSpec> = Vec::new();
+    if let Some(cc) = country_filter {
+        let target = normalize_country_input(cc).unwrap_or_else(|| cc.trim().to_ascii_uppercase());
+        for s in catalog {
+            if s.country.eq_ignore_ascii_case(&target) {
+                candidates.push(s.clone());
+                if candidates.len() >= MAX_CANDIDATES {
+                    break;
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        // Always include Cloudflare first when present, then diverse built-ins and LibreSpeed nodes.
+        if let Some(cf) = catalog.iter().find(|s| s.is_cloudflare()) {
+            candidates.push(cf.clone());
+        }
+        for s in catalog {
+            if candidates.len() >= MAX_CANDIDATES {
+                break;
+            }
+            if !candidates.iter().any(|c| c.id == s.id) {
+                candidates.push(s.clone());
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return (ServerSpec::cloudflare(), Vec::new());
+    }
+
+    let handles: Vec<_> = candidates
+        .iter()
+        .cloned()
+        .map(|srv| {
+            std::thread::spawn(move || {
+                let rtt = probe_server_rtt_ms(&srv, Duration::from_secs(2));
+                (srv, rtt)
+            })
+        })
+        .collect();
+
+    let mut results: Vec<(ServerSpec, f64)> = Vec::new();
+    for h in handles {
+        if let Ok((srv, Some(rtt))) = h.join() {
+            if rtt.is_finite() && rtt >= 0.0 {
+                results.push((srv, rtt));
+            }
+        }
+    }
+    results.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    if let Some((winner, _)) = results.first().cloned() {
+        let ranked = results
+            .into_iter()
+            .map(|(s, rtt)| (s.id, (rtt * 10.0).round() / 10.0))
+            .collect();
+        (winner, ranked)
+    } else {
+        (candidates[0].clone(), Vec::new())
+    }
 }

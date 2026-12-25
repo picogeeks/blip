@@ -17,7 +17,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 ## Prerequisites
 
 - **Rust toolchain** (`1.75+` with `cargo`, `rustfmt`, and `clippy`)
-- **Python 3** (for running `scripts/verify_release.py` and `scripts/benchmark.py`)
+- **Python 3** (for running `scripts/verify_release.py` and the `blip-bench/` 3-Stage Benchmark Suite)
 - **Optional:** [VHS](https://github.com/charmbracelet/vhs) (`vhs`, `ttyd`, `ffmpeg`) if you modify TUI/CLI visuals and need to regenerate the README demo GIFs
 
 ---
@@ -40,7 +40,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
    ./target/release/blip --man | mandoc -T lint   # if mandoc is installed
    bash -n install.sh && ./install.sh --dry-run
    ```
-   If you changed throughput, latency, or bufferbloat logic in `src/engine.rs`, include before/after output from `python3 scripts/benchmark.py` in your PR description.
+   If you changed throughput, latency, or bufferbloat logic in `src/engine.rs`, run `python3 blip-bench/stage1_synthetic.py --assert` and include before/after output from `python3 blip-bench/stage3_field.py` in your PR description.
 4. If your change alters the TUI layout, keybindings, or CLI visuals, regenerate the demo GIFs:
    ```bash
    ./assets/record.sh

@@ -18,14 +18,14 @@
   - `src/export.rs` — CSV/JSON/Markdown export formatters, privacy masking, and atomic writes
   - `src/config.rs` — `~/.blip/config.json` (`BLIP_CONFIG`) loader and `CLI > env > config > default` precedence
   - `src/history.rs` — Thread-safe SQLite `HistoryStore` with idempotent migrations
-  - `src/servers.rs` — Built-in Cloudflare/Hetzner nodes, cached LibreSpeed catalog (`~/.blip/servers.json`), custom `config.json` servers, country/ID resolution
-  - `src/engine.rs` — `SpeedTestRunner`, Cloudflare/LibreSpeed/StaticHttp speed test pipeline, macOS/Linux/Windows interface & VPN detection
+  - `src/servers.rs` — Built-in Cloudflare/Hetzner nodes, cached LibreSpeed catalog (`~/.blip/servers.json`), custom `config.json` servers, country/ID resolution, parallel `--fastest` RTT auto-picker
+  - `src/engine.rs` — `SpeedTestRunner`, Cloudflare/LibreSpeed/StaticHttp speed test pipeline, RFC 5389 UDP STUN + loaded packet loss, native Windows `IcmpSendEcho`, saturation guard, macOS/Linux/Windows interface & VPN detection
   - `src/update.rs` — GitHub Releases update checker, release notes/embedded `CHANGELOG.md` extraction, `~/.blip/update.json` cache, cross-platform install channel detection, clipboard/browser helpers
   - `src/doctor.rs` — `--doctor` runtime, terminal, TLS, DNS, endpoint, SQLite, config, and update cache diagnostics
   - `src/cli.rs` — Headless `--cli` (`--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`), `--history`, `--export`, `--list-servers`, `--changelog`, `--explain`, and `--check-update` (`--copy`, `--open`) output
   - `src/tui.rs` — `BlipTuiApp` (`ratatui` + `crossterm` dashboard, modals, and event loop)
   - `src/tests.rs` — Unit & offline mock-HTTP tests (`#[cfg(test)]`)
-  - `scripts/benchmark.py` — Cross-platform benchmark & regression harness (`blip` vs `speedtest`, `networkQuality`, `fast`, `librespeed-cli`) with `scripts/README.md`
+  - `blip-bench/` — Self-contained 3-Stage Benchmark Suite (`stage1_synthetic.py`, `stage2_netem.py`, `stage3_field.py`, `publish_ci_ledger.py`, `README.md`)
   - `scripts/verify_release.py` — Offline + optional `--live` end-to-end verifier for all 10 update channels, changelog, and server switching
 - **Non-Blocking UI & Thread Safety:**
   - All network I/O (`fetch_network_meta`, `run_test`, `check_for_update`, server catalog refresh) must run in background `std::thread::spawn` threads and communicate via `Arc<Mutex<...>>` or `std::sync::mpsc` channels.
@@ -116,8 +116,8 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
   3. `Extended (12s)`: 12s/phase (safety cap 2,000 MB down / 1,000 MB up; legacy `--size 100`)
 - **Primary Target (`speed.cloudflare.com`):**
   - Metadata: `GET /meta` (extracts `asn`, `asOrganization`, `city`, `region`, `country`, `clientIp`, `colo`). Also parses `cf-ray` response headers during tests to keep `colo_code` exact.
-  - Latency: Warm keep-alive `GET /__down?bytes=0` warmup + 10 timed requests with Cloudflare `Server-Timing` (`cfRequestDuration`) subtraction, plus cancellable `LC_ALL=C` Unix ICMP (`20` probes; `25` in `--bufferbloat`; locale-agnostic Windows `ping`) with automatic HTTP fallback when ICMP is 100% blocked.
-  - Download & Upload: Adaptive multi-stream (`2 -> 4 -> 6 -> 8` streams, or fixed `--streams N`) time-bounded transfers with incompressible `xorshift64` upload payloads, throughput-scaled POST chunks (`512 KB–16 MB`), 100 ms `Arc<AtomicU64>` sampling, warmup exclusion, 10% trimmed mean, exact pre-teardown timing, and concurrent loaded latency probes (`5s` timeout + Hyndman & Fan Type 7 `p95`).
+  - Latency & Loss: Warm keep-alive `GET /__down?bytes=0` warmup + 16 paced (`>=50 ms`) timed requests with Cloudflare `Server-Timing` (`cfRequestDuration`) subtraction, plus concurrent RFC 5389 UDP STUN packet loss (`stun.cloudflare.com:3478`, `200`/`400` packets → `0.5%`/`0.25%` precision) + loaded UDP loss (`down_loss_pct`/`up_loss_pct`), falling back cleanly to OS ICMP (native Win32 `IcmpSendEcho` on Windows, `LC_ALL=C` `ping` on Unix for `50`/`100` probes at `0.1s` with `0.2s` fallback) and HTTP probe loss.
+  - Download & Upload: Adaptive multi-stream (`2 -> 4 -> 6 -> 8 -> 12 -> 16` streams, or fixed `--streams N`) time-bounded transfers (`Methodology M3`) with `1 MB` I/O buffers, Stage-0/Stage-1 synced warmup, `50 -> 100 -> 250 MB` Cloudflare download chunks, auto-stretched ceilings on `>=1 Gbps` links unless `--max-bytes` is explicit, 10% trimmed mean on download, incompressible `xorshift64` upload payloads (`128 KB–16 MB` staggered chunks) scored via OLS regression on server-confirmed (`HTTP 200 OK`) chunk arrivals, a 6-worker fixed-cadence overlapped loaded-latency probe pool (`150 ms`/`100 ms`, `5s` timeout, Hyndman & Fan Type 7 `p95`), `--plan` ≥75% bufferbloat saturation guard, and single-process streaming gateway pings.
 - **Built-in `StaticHttp` Nodes & Automatic Fallback (on HTTP 403 / WAF block):**
   - Built-in Hetzner nodes (`hetzner-*`) ping `https://{host}/` (avoiding `*.bin` `limit_req` 429s), download `https://{host}/1GB.bin` via plain streaming `GET` (auto-capped to 4 streams, `blip/{VERSION}` UA), and upload via `https://speed.cloudflare.com/__up` (disclosed via `upload_server`, falling back to 64 KB `postman-echo.com/post` chunks on HTTP 403).
   - Automatic Cloudflare-403 fallback uses `ipinfo.io/json`, `nbg1-speed.hetzner.com/` ping, `nbg1-speed.hetzner.com/1GB.bin` streaming download, and 64 KB `postman-echo.com/post` upload, recording actual `TestResult::server_id` (`"hetzner-nbg1"`).
@@ -144,7 +144,7 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
 - Passive CLI notices read cache only (`network = false`) and write to `stderr` in `--cli` pretty mode so `--json`/`--csv`/`--simple` stay clean.
 
 ### Configuration (`~/.blip/config.json`)
-- Optional defaults: `size`, `duration`, `streams`, `max_bytes`, `privacy`, `color`, `unicode`, `db`, `update_interval`, `theme`, `server`, `country`, `servers`. `BLIP_CONFIG` overrides the path.
+- Optional defaults: `size`, `duration`, `streams`, `max_bytes`, `plan_down_mbps`, `plan_up_mbps`, `privacy`, `color`, `unicode`, `db`, `update_interval`, `theme`, `server`, `country`, `servers`. `BLIP_CONFIG` overrides the path.
 - Precedence: **CLI flag > environment variable > config file > built-in default** (`resolve_settings()`).
 - `load_config()` must never panic/error out: unknown or invalid keys are returned as issues, printed on `stderr` by `main()`, and skipped. The same issues feed `--doctor`.
 - Tests must never read the live config; pass an explicit temp path.

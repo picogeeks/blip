@@ -974,7 +974,10 @@ impl BlipTuiApp {
                 .max_bytes_override
                 .map(|mb| mb * 1_000_000)
                 .unwrap_or(default_up_bytes),
+            explicit_max_bytes: self.max_bytes_override.is_some(),
             bufferbloat_mode,
+            plan_down_mbps: None,
+            plan_up_mbps: None,
         };
         let worker_runner = self.runner.clone();
         let server_clone = self.server.clone();

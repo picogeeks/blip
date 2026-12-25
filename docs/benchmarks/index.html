@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>blip — Public Speed Test Accuracy &amp; Benchmarks</title>
+<style>
+  :root {
+    --bg: #0b0f14; --card: #121821; --border: #263140; --text: #e8eef6;
+    --muted: #8b9bb0; --accent: #38bdf8; --good: #22c55e; --warn: #f59e0b; --bad: #ef4444; --up: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 20px 64px; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
+  h1 { margin: 0 0 6px; font-size: 24px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .sub { color: var(--muted); max-width: 720px; }
+  .cta { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn { text-decoration: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; border: 1px solid var(--border); color: var(--text); background: var(--card); }
+  .btn-primary { background: var(--accent); color: #06131c; border-color: var(--accent); }
+  .section-title { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 28px 0 12px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .kpi-lbl { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .good { background: rgba(34,197,94,.16); color: var(--good); }
+  .warn { background: rgba(245,158,11,.16); color: var(--warn); }
+  .bad { background: rgba(239,68,68,.16); color: var(--bad); }
+  .info { background: rgba(56,189,248,.16); color: var(--accent); }
+  .neutral { background: rgba(148,163,184,.12); color: var(--muted); border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  select { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; }
+  .remark-box { background: #0f1620; border-left: 3px solid var(--accent); padding: 12px 14px; border-radius: 6px; margin-top: 12px; font-size: 13px; }
+  .table-wrap { overflow-x: auto; }
+  footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>blip — 3-Stage Benchmark &amp; Accuracy Ledger</h1>
+      <div class="sub">
+        Public, reproducible accuracy tracking for shipped <code>blip</code> releases — run exclusively on
+        <b>GitHub Actions CI (Ubuntu datacenter)</b> so results stay clean, repeatable, and free of home Wi-Fi variance.
+      </div>
+    </div>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/picogeeks/blip/issues/47" target="_blank" rel="noopener">Critique Methodology ↗</a>
+      <a class="btn" href="https://github.com/picogeeks/blip/blob/main/docs/methodology.md" target="_blank" rel="noopener">Formulas &amp; Changelog ↗</a>
+      <a class="btn" href="https://github.com/picogeeks/blip/tree/main/blip-bench" target="_blank" rel="noopener">blip-bench Suite ↗</a>
+      <a class="btn" href="https://picogeeks.com/tools/blip/benchmarks" target="_blank" rel="noopener">picogeeks.com View ↗</a>
+    </div>
+  </header>
+
+  <div class="section-title" style="margin-top:0">How We Benchmark blip (3-Stage Suite)</div>
+  <div class="cards" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-bottom:24px;">
+    <div class="card">
+      <div class="kpi-lbl">Stage 1 · Synthetic Test</div>
+      <div style="font-size:13px;color:var(--text);margin-top:6px;line-height:1.5">
+        Deterministic local HTTP/1.1 simulator enforcing exact fixed speeds, RTT, jitter, and steady/spiky bufferbloat. Cross-OS, zero ISP noise.
+      </div>
+      <div class="kpi-sub"><code>blip-bench/stage1_synthetic.py</code></div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">Stage 2 · Kernel Emulation</div>
+      <div style="font-size:13px;color:var(--text);margin-top:6px;line-height:1.5">
+        Real Linux kernel <code>tc netem</code> + <code>fq_codel</code>/<code>bfifo</code> virtual router validating <code>blip</code> directly against <code>iperf3</code> &amp; <code>irtt</code> on the same wire.
+      </div>
+      <div class="kpi-sub"><code>blip-bench/stage2_netem.py</code></div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">Stage 3 · Real-World Comparison</div>
+      <div style="font-size:13px;color:var(--text);margin-top:6px;line-height:1.5">
+        Shuffled multi-round runs on GitHub Actions Ubuntu datacenter comparing <code>blip</code> against Ookla, Cloudflare CLIs, M-Lab <code>ndt7</code>, and LibreSpeed.
+      </div>
+      <div class="kpi-sub"><code>blip-bench/stage3_field.py</code></div>
+    </div>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+    <div style="font-size:13px;color:var(--muted)" id="releaseMeta">Loading benchmark ledger...</div>
+    <select id="releaseSelect"></select>
+  </div>
+
+  <div class="cards" id="scorecard"></div>
+  <div id="remarkWrap"></div>
+
+  <div class="section-title">Stage 1 · Synthetic Test (Zero ISP Noise)</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Profile</th><th>Download (Exp → Got / Error)</th><th>Upload (Exp → Got / Error)</th><th>Ping (Exp → Got)</th><th>Bloat ↓/↑ (p95)</th><th>Grade</th><th>Verdict</th></tr></thead>
+      <tbody id="stage1Body"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Stage 2 · Kernel Emulation (Linux <code>tc netem</code> vs. <code>iperf3</code> &amp; <code>irtt</code>)</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Kernel Profile</th><th>Queue / Loss</th><th>iperf3 Truth (↓/↑)</th><th>blip (↓/↑)</th><th>Ping / Bloat</th><th>Loss</th><th>Verdict</th></tr></thead>
+      <tbody id="stage2Body"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Stage 3 · Real-World Multi-CLI Comparison (GitHub Actions CI)</div>
+  <div class="card" style="font-size:12px;line-height:1.6;color:var(--muted);margin-bottom:10px;">
+    <b style="color:var(--text)">How to read Stage 3 (different server networks):</b>
+    Stage 1 (<code>±0.5%</code> synthetic) and Stage 2 (<code>~1%</code> vs. <code>iperf3</code> under Linux <code>tc netem</code>) verify <code>blip</code> does not inflate throughput.
+    In datacenter CI, <code>blip</code>, <code>cloudflare-speed-cli</code>, and <code>cfspeedtest</code> all hit the <i>same Cloudflare Anycast edge</i> (100GbE+ PoP),
+    while <code>speedtest</code> connects to a nearby ISP test server (often capped at a 10GbE port, ~1–2 ms away).
+    Compare <code>blip</code> against the other Cloudflare CLIs for apples-to-apples engine efficiency; <code>vs Ref</code> reflects server-network differences as much as client speed.
+  </div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Tool &amp; Network</th><th>Streams</th><th>Down (Mbps)</th><th>vs Ref ↓</th><th>Up (Mbps)</th><th>vs Ref ↑</th><th>Ping / Jit</th><th>Loaded ↓/↑</th><th>Score</th><th>CPU / RAM</th></tr></thead>
+      <tbody id="stage3Body"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Version-by-Version Shipped Release Ledger</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Version</th><th>Methodology</th><th>Environment</th><th>Stage 1</th><th>Stage 2</th><th>Stage 3 ↓/↑ (Mbps)</th><th>Gate</th><th>Remarks</th></tr></thead>
+      <tbody id="ledgerBody"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Methodology &amp; Capabilities Comparison (Documented Facts Only)</div>
+  <p style="font-size:12px;color:var(--muted);margin:-4px 0 12px 0;">
+    We intentionally avoid publishing self-graded /10 scores. Below is a factual comparison of how each tool measures.
+  </p>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Tool</th><th>Transport &amp; Network</th><th>Throughput Formula</th><th>Idle &amp; Loaded Latency</th><th>Packet Loss</th><th>Saturation Guard</th><th>License &amp; Client</th></tr></thead>
+      <tbody>
+        <tr style="background:rgba(56,189,248,.07)">
+          <td><b>blip v0.11.0 (M3)</b></td>
+          <td>Multi-stream HTTPS (up to 16 streams); Cloudflare Anycast + LibreSpeed / Hetzner / custom</td>
+          <td>10% trimmed mean (down); Server-ACK OLS on <code>HTTP 200</code> (up)</td>
+          <td>16 paced warm probes (<code>Server-Timing</code> subtracted); 6-worker fixed-cadence loaded pool (<code>A+</code>–<code>F</code> + gateway diag)</td>
+          <td>RFC 5389 UDP STUN (200/400 pkts, 0.5%/0.25%) + loaded UDP loss; Win32 <code>IcmpSendEcho</code> / Unix ICMP → HTTP</td>
+          <td><span class="pill good">Yes</span> (<code>--plan</code> ≥75% + steady/plateau checks)</td>
+          <td>MIT · Native Rust CLI/TUI (~11 MB RAM)</td>
+        </tr>
+        <tr>
+          <td><b>Ookla Speedtest</b></td>
+          <td>Raw TCP/TLS multi-stream; 16,000+ ISP-local &amp; global servers</td>
+          <td>Dynamic multi-stream trimmed bandwidth</td>
+          <td>Low-latency probes to nearest ISP node; concurrent loaded latency (<code>iqm</code>/min/max)</td>
+          <td>Proprietary UDP packet-loss test on supported servers</td>
+          <td>No</td>
+          <td>Proprietary · C++ CLI / Web / Apps (~29 MB RAM)</td>
+        </tr>
+        <tr>
+          <td><b>Cloudflare Speed</b></td>
+          <td>Stepped HTTPS (HTTP/2+3 in browser); Cloudflare Anycast</td>
+          <td>Stepped payloads (100 KB–100 MB); 90th percentile</td>
+          <td>~20 HTTP probes (<code>Server-Timing</code> subtracted); concurrent loaded percentiles</td>
+          <td>WebRTC TURN/UDP (1,000 pkts, 0.1% precision) in browser</td>
+          <td>No</td>
+          <td>Open JS SDK · Browser (unofficial CLIs: <code>cfspeedtest</code>, <code>cloudflare-speed-cli</code>)</td>
+        </tr>
+        <tr>
+          <td><b>Waveform Bufferbloat</b></td>
+          <td>Multi-stream HTTPS; Cloudflare CDN</td>
+          <td>Time-bounded multi-stream down &amp; up</td>
+          <td>Fixed-rate concurrent probes; grades <code>A+</code>–<code>F</code> on mean added latency</td>
+          <td>Not measured</td>
+          <td><span class="pill good">Yes</span> (≥75% saturation warning)</td>
+          <td>Proprietary · Browser only (no CLI)</td>
+        </tr>
+        <tr>
+          <td><b>Apple networkQuality</b></td>
+          <td>Multi-flow HTTP/2 &amp; HTTP/3; Apple CDN</td>
+          <td>Auto-converging concurrent flows (or sequential <code>-s</code>)</td>
+          <td>Base RTT + IETF RFC 9097 RPM under load</td>
+          <td>Not reported</td>
+          <td>Auto-convergence</td>
+          <td>macOS built-in (open IETF spec) · ~125 MB RAM</td>
+        </tr>
+        <tr>
+          <td><b>M-Lab ndt7-client</b></td>
+          <td>Single-stream WebSocket/TLS; M-Lab research nodes</td>
+          <td>10s single TCP flow via kernel <code>TCP_INFO</code> (server BBR)</td>
+          <td>Kernel <code>MinRTT</code> &amp; <code>SmoothedRTT</code> under single-flow load</td>
+          <td>TCP retransmission rate (<code>TotalRetrans / SegsOut</code>)</td>
+          <td>No</td>
+          <td>Apache-2.0 · Official Go CLI + BigQuery dataset</td>
+        </tr>
+        <tr>
+          <td><b>LibreSpeed</b></td>
+          <td>Multi-stream HTTP; community &amp; self-hosted nodes</td>
+          <td>Time-bounded multi-stream with warmup discard</td>
+          <td>Warm HTTP probes (no loaded latency in standard CLI)</td>
+          <td>Not measured</td>
+          <td>No</td>
+          <td>LGPL-3.0 · Self-hostable Web + Go CLI</td>
+        </tr>
+        <tr>
+          <td><b>Netflix Fast</b></td>
+          <td>Parallel HTTPS; Netflix Open Connect (OCA) CDN</td>
+          <td>Adaptive parallel chunks converging on stable window</td>
+          <td>Unloaded &amp; loaded RTT to nearest OCA</td>
+          <td>Not measured</td>
+          <td>No</td>
+          <td>Proprietary · Browser / headless Chromium CLI (~500 MB RAM)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Known Limitations &amp; Independent Audit</div>
+  <div class="card" style="font-size:13px;line-height:1.65;color:var(--muted);">
+    <ul style="margin:0;padding-left:20px;">
+      <li><b style="color:var(--text)">Server distance bias:</b> Ookla runs 16,000+ ISP-local servers (often 1–15 ms away), whereas <code>blip</code> defaults to Cloudflare Anycast. Comparing <code>blip</code> against <code>cfspeedtest</code> and <code>cloudflare-speed-cli</code> isolates pure engine behavior on the same Cloudflare edge.</li>
+      <li><b style="color:var(--text)">Synthetic vs. kernel emulation:</b> Stage 1 (<code>blip-bench/stage1_synthetic.py</code>) uses a fast user-space simulator for cross-OS PR checks; Stage 2 (<code>blip-bench/stage2_netem.py</code>) validates <code>blip</code> directly against <code>iperf3</code> and <code>irtt</code> across real Linux kernel <code>tc netem</code> queues (<code>fq_codel</code>, bloated <code>bfifo</code>, real packet loss) in CI.</li>
+      <li><b style="color:var(--text)">CI-only public numbers:</b> All published entries come from GitHub Actions <code>ubuntu-latest</code> datacenter runners comparing shipped releases (never home Wi-Fi or intermediate dev alphas).</li>
+      <li><b style="color:var(--text)">Multi-gigabit &amp; packet-loss ceilings:</b> Blocking HTTP/1.1 (<code>ureq</code>, up to 16 streams, 250 MB chunks, 1 MB buffers) is verified up to <b>22.6 Gbps</b> TLS 1.3 download at <b>10.8 MB</b> RAM on GitHub Actions Azure runners (and 9.6 Gbps matching Ookla within 0.1% on 10 Gbps AWS runners); high-RTT uploads remain bounded by Cloudflare's nearest Anycast PoP (~1.7–4.7 Gbps vs. 1–2 ms local ISP servers). Cloudflare Web's 1,000-packet WebRTC probe achieves 0.1% loss resolution vs. <code>blip</code>'s 0.5%/0.25% UDP STUN.</li>
+    </ul>
+  </div>
+
+  <footer>
+    <span>Published from <code>benchmarks/public/releases.json</code> (privacy-scrubbed; zero PII).</span>
+    <span><a href="https://github.com/picogeeks/blip">github.com/picogeeks/blip</a> · by picogeeks</span>
+  </footer>
+</div>
+<script>
+const LEDGER = {"schema_version": 2, "source": "github-actions", "updated_at": "2026-12-25T23:05:08.612517+00:00", "releases": [{"id": "v0.10.2-v0.10.2-github-actions-\u00b7-ubuntu-x86_64", "date": "2026-12-25", "timestamp": "2026-12-25T23:05:08.548739+00:00", "blip_version": "0.10.2", "methodology_version": "M2", "git_sha": "v0.10.2", "os": "Linux x86_64", "env_label": "GitHub Actions \u00b7 Ubuntu x86_64", "media_type": "Ethernet", "rounds": 2, "shuffled": true, "ref_tool": "speedtest", "noise": {"ref_tool": "speedtest", "ref_spread_down_pct": 1.9, "ref_spread_up_pct": 11.9, "isp_noisy": false}, "remarks": "Shipped baseline v0.10.2 (M2) evaluated on GitHub Actions Ubuntu x86_64 across all 3 stages.", "ci_run_url": "https://github.com/picogeeks/blip/actions/runs/51859470414", "regression_gate": {"passed": false, "checks": [{"name": "Stage 1 \u00b7 Synthetic Test", "detail": "2/6 profiles passed", "pass": false}, {"name": "Stage 2 \u00b7 Kernel Emulation", "detail": "3/4 profiles passed", "pass": false}]}, "stage1": {"passed": 2, "total": 6, "all_passed": false, "profiles": [{"profile": "dsl-10m-2m", "description": "Slow asymmetric DSL (10 Mbps down / 2 Mbps up, 40 ms RTT) \u2014 stresses SO_SNDBUF upload accuracy", "expected": {"down_mbps": 10.0, "up_mbps": 2.0, "idle_rtt_ms": 40.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "expected_grade": "A+"}, "measured": {"down_mbps": 9.99, "up_mbps": 1.71, "down_mb": 7.6, "up_mb": 2.0, "server_received_up_mb": 1.41, "ping_ms": 40.2, "jitter_ms": 3.3, "down_latency_ms": 40.2, "up_latency_ms": 40.2, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 0.1, "tail_spike": false, "blip_score": "A+", "down_streams": 2, "up_streams": 2, "down_loss_pct": null, "up_loss_pct": null, "saturation": null}, "errors": {"down_pct": -0.1, "up_pct": -14.5, "ping_ms": 0.2}, "pass": false}, {"profile": "regional-50m-75ms", "description": "High-RTT regional link (50/50 Mbps, 75 ms RTT) \u2014 stresses Stage-0 scaling & RTT upload overhead", "expected": {"down_mbps": 50.0, "up_mbps": 50.0, "idle_rtt_ms": 75.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "expected_grade": "A+"}, "measured": {"down_mbps": 49.96, "up_mbps": 42.64, "down_mb": 37.8, "up_mb": 45.1, "server_received_up_mb": 40.09, "ping_ms": 76.2, "jitter_ms": 7.4, "down_latency_ms": 75.2, "up_latency_ms": 75.2, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 0.0, "tail_spike": false, "blip_score": "A+", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": null}, "errors": {"down_pct": -0.08, "up_pct": -14.72, "ping_ms": 1.2}, "pass": false}, {"profile": "fiber-100m-20ms", "description": "Symmetric fiber (100/100 Mbps, 20 ms RTT) \u2014 stresses 4->6 stream steady-state accuracy", "expected": {"down_mbps": 100.0, "up_mbps": 100.0, "idle_rtt_ms": 20.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "expected_grade": "A+"}, "measured": {"down_mbps": 99.54, "up_mbps": 100.49, "down_mb": 75.3, "up_mb": 89.7, "server_received_up_mb": 80.5, "ping_ms": 20.6, "jitter_ms": 2.9, "down_latency_ms": 20.2, "up_latency_ms": 20.2, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 2.9, "tail_spike": false, "blip_score": "A+", "down_streams": 4, "up_streams": 6, "down_loss_pct": null, "up_loss_pct": null, "saturation": null}, "errors": {"down_pct": -0.46, "up_pct": 0.49, "ping_ms": 0.6}, "pass": true}, {"profile": "bloat-steady-d", "description": "Steady Grade-D bufferbloat (50/25 Mbps, 20 ms idle -> +250 ms loaded)", "expected": {"down_mbps": 50.0, "up_mbps": 25.0, "idle_rtt_ms": 20.0, "down_bloat_ms": 250.0, "up_bloat_ms": 250.0, "expected_grade": "D"}, "measured": {"down_mbps": 49.96, "up_mbps": 24.87, "down_mb": 37.7, "up_mb": 20.6, "server_received_up_mb": 20.36, "ping_ms": 20.6, "jitter_ms": 2.1, "down_latency_ms": 270.1, "up_latency_ms": 270.1, "down_bloat_ms": 249.5, "up_bloat_ms": 249.5, "p95_bloat_ms": 249.9, "tail_spike": false, "blip_score": "D", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": null}, "errors": {"down_pct": -0.08, "up_pct": -0.52, "ping_ms": 0.6}, "pass": true}, {"profile": "bloat-spiky", "description": "Alternating +320 ms lag spikes (60% duty cycle) \u2014 exposes sequential length-biased under-sampling", "expected": {"down_mbps": 50.0, "up_mbps": 50.0, "idle_rtt_ms": 20.0, "down_bloat_ms": 320.0, "up_bloat_ms": 320.0, "expected_grade": "D"}, "measured": {"down_mbps": 49.96, "up_mbps": 61.49, "down_mb": 50.2, "up_mb": 61.6, "server_received_up_mb": 53.5, "ping_ms": 20.6, "jitter_ms": 2.0, "down_latency_ms": 340.1, "up_latency_ms": 340.1, "down_bloat_ms": 319.5, "up_bloat_ms": 319.5, "p95_bloat_ms": 319.6, "tail_spike": false, "blip_score": "D", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": null}, "errors": {"down_pct": -0.08, "up_pct": 22.98, "ping_ms": 0.6}, "pass": false}, {"profile": "idle-spike-resilience", "description": "Transient idle Wi-Fi hiccups (+180 ms on 2 idle probes) + steady +110 ms loaded bloat", "expected": {"down_mbps": 50.0, "up_mbps": 50.0, "idle_rtt_ms": 25.0, "down_bloat_ms": 110.0, "up_bloat_ms": 110.0, "expected_grade": "C"}, "measured": {"down_mbps": 49.96, "up_mbps": 60.4, "down_mb": 37.8, "up_mb": 45.1, "server_received_up_mb": 40.73, "ping_ms": 26.6, "jitter_ms": 42.2, "down_latency_ms": 135.2, "up_latency_ms": 135.2, "down_bloat_ms": 108.6, "up_bloat_ms": 108.6, "p95_bloat_ms": 108.6, "tail_spike": false, "blip_score": "C", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": null}, "errors": {"down_pct": -0.08, "up_pct": 20.8, "ping_ms": 1.6}, "pass": false}]}, "stage2": {"kernel": "7.0.0-1024-azure", "passed": 3, "total": 4, "all_passed": false, "profiles": [{"profile": "kernel-50m-20ms-fqcodel", "description": "50/25 Mbps, 20 ms RTT, fq_codel SQM \u2014 clean router baseline vs iperf3", "kernel_config": {"down_mbps": 50.0, "up_mbps": 25.0, "rtt_ms": 20.0, "loss_pct": 0.0, "qdisc": "fq_codel"}, "ground_truth": {"iperf3_down_mbps": 47.71, "iperf3_up_mbps": 24.12, "irtt": {"rtt_median_ms": 20.09, "packet_loss_pct": 0.0}}, "librespeed_cli": null, "blip": {"version": "0.10.2", "methodology_version": null, "down_mbps": 47.81, "up_mbps": 23.29, "ping_ms": 20.1, "jitter_ms": 0.0, "packet_loss_pct": 0.0, "loss_source": "icmp", "down_bloat_ms": 0.3, "up_bloat_ms": 0.1, "p95_bloat_ms": 0.8, "blip_score": "A+"}, "pass": true}, {"profile": "kernel-100m-40ms-fqcodel", "description": "100/100 Mbps, 40 ms RTT, fq_codel SQM \u2014 higher-BDP fiber saturation vs iperf3", "kernel_config": {"down_mbps": 100.0, "up_mbps": 100.0, "rtt_ms": 40.0, "loss_pct": 0.0, "qdisc": "fq_codel"}, "ground_truth": {"iperf3_down_mbps": 92.93, "iperf3_up_mbps": 96.61, "irtt": {"rtt_median_ms": 40.09, "packet_loss_pct": 0.0}}, "librespeed_cli": null, "blip": {"version": "0.10.2", "methodology_version": null, "down_mbps": 91.59, "up_mbps": 96.13, "ping_ms": 40.2, "jitter_ms": 0.0, "packet_loss_pct": 0.0, "loss_source": "icmp", "down_bloat_ms": 0.0, "up_bloat_ms": 0.4, "p95_bloat_ms": 0.6, "blip_score": "A+"}, "pass": true}, {"profile": "kernel-50m-20ms-bloated-fifo", "description": "50/25 Mbps, 20 ms RTT, deep kernel FIFO queue \u2014 real TCP bufferbloat", "kernel_config": {"down_mbps": 50.0, "up_mbps": 25.0, "rtt_ms": 20.0, "loss_pct": 0.0, "qdisc": "bfifo"}, "ground_truth": {"iperf3_down_mbps": 47.97, "iperf3_up_mbps": 24.12, "irtt": {"rtt_median_ms": 20.09, "packet_loss_pct": 0.0}}, "librespeed_cli": null, "blip": {"version": "0.10.2", "methodology_version": null, "down_mbps": 47.81, "up_mbps": 22.84, "ping_ms": 20.2, "jitter_ms": 0.0, "packet_loss_pct": 0.0, "loss_source": "icmp", "down_bloat_ms": 201.3, "up_bloat_ms": 9.1, "p95_bloat_ms": 245.0, "blip_score": "D"}, "pass": true}, {"profile": "kernel-50m-20ms-loss4pct", "description": "50/25 Mbps, 20 ms RTT, 4% real kernel netem packet loss \u2014 validates wire loss detection", "kernel_config": {"down_mbps": 50.0, "up_mbps": 25.0, "rtt_ms": 20.0, "loss_pct": 4.0, "qdisc": "fq_codel"}, "ground_truth": {"iperf3_down_mbps": 19.14, "iperf3_up_mbps": 14.02, "irtt": {"rtt_median_ms": 20.14, "packet_loss_pct": 2.0}}, "librespeed_cli": null, "blip": {"version": "0.10.2", "methodology_version": null, "down_mbps": 9.85, "up_mbps": 6.66, "ping_ms": 20.2, "jitter_ms": 49.2, "packet_loss_pct": 4.0, "loss_source": "icmp", "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 225.3, "blip_score": "A+"}, "pass": false}]}, "stage3": [{"tool": "blip", "samples": 2, "streams": "8\u2193/8\u2191", "down_mbps": 7800.39, "down_delta": "-15.0%", "down_spread_pct": 18.0, "up_mbps": 1549.7, "up_delta": "-82.4%", "up_spread_pct": 10.1, "ping_ms": 51.45, "jitter_ms": 115.45, "packet_loss_pct": 0.0, "down_latency_ms": 39.55, "up_latency_ms": 37.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "blip_score": "A+", "elapsed_s": 10.66, "cpu_pct": 13.15, "peak_rss_mb": 5.35, "server": "speed.cloudflare.com (Anycast)"}, {"tool": "speedtest", "samples": 2, "streams": null, "down_mbps": 9180.7, "down_delta": "ref", "down_spread_pct": 1.9, "up_mbps": 8813.64, "up_delta": "ref", "up_spread_pct": 11.9, "ping_ms": 1.49, "jitter_ms": 0.02, "packet_loss_pct": 0.0, "down_latency_ms": 4.6, "up_latency_ms": 3.85, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 11.66, "cpu_pct": 39.15, "peak_rss_mb": 12.9, "server": "Ookla Nearest Server"}, {"tool": "speedtest-go", "samples": 2, "streams": null, "down_mbps": 10792.92, "down_delta": "+17.6%", "down_spread_pct": 5.4, "up_mbps": 5752.62, "up_delta": "-34.7%", "up_spread_pct": 12.4, "ping_ms": 1.93, "jitter_ms": 0.06, "packet_loss_pct": 50.0, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 23.42, "cpu_pct": 158.75, "peak_rss_mb": 20.9, "server": "Ookla Server (speedtest-go)"}, {"tool": "cfspeedtest", "samples": 2, "streams": null, "down_mbps": 2124.72, "down_delta": "-76.9%", "down_spread_pct": 20.5, "up_mbps": 746.69, "up_delta": "-91.5%", "up_spread_pct": 72.0, "ping_ms": 34.95, "jitter_ms": 16.72, "packet_loss_pct": null, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 10.77, "cpu_pct": 5.35, "peak_rss_mb": 44.0, "server": "speed.cloudflare.com (Anycast)"}, {"tool": "cloudflare-speed-cli", "samples": 2, "streams": "6\u2193/6\u2191", "down_mbps": 4120.59, "down_delta": "-55.1%", "down_spread_pct": 24.2, "up_mbps": 1850.5, "up_delta": "-79.0%", "up_spread_pct": 9.1, "ping_ms": 36.36, "jitter_ms": 53.07, "packet_loss_pct": 0.0, "down_latency_ms": 36.6, "up_latency_ms": 40.9, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 28.09, "cpu_pct": 26.9, "peak_rss_mb": 13.55, "server": "speed.cloudflare.com (Anycast)"}, {"tool": "ndt7-client", "samples": 2, "streams": null, "down_mbps": 432.11, "down_delta": "-95.3%", "down_spread_pct": 4.0, "up_mbps": 440.98, "up_delta": "-95.0%", "up_spread_pct": 41.8, "ping_ms": 56.47, "jitter_ms": null, "packet_loss_pct": 0.09, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 20.77, "cpu_pct": 7.2, "peak_rss_mb": 19.9, "server": "M-Lab ndt7 Server"}, {"tool": "librespeed-cli", "samples": 2, "streams": null, "down_mbps": 4080.72, "down_delta": "-55.6%", "down_spread_pct": 13.1, "up_mbps": 1871.14, "up_delta": "-78.8%", "up_spread_pct": 44.5, "ping_ms": 8.14, "jitter_ms": 0.09, "packet_loss_pct": null, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 48.19, "cpu_pct": 28.85, "peak_rss_mb": 21.25, "server": "LibreSpeed Public Node"}]}, {"id": "v0.11.0-c1da82f-github-actions-\u00b7-ubuntu-x86_64", "date": "2026-12-25", "timestamp": "2026-12-25T23:05:08.548739+00:00", "blip_version": "0.11.0", "methodology_version": "M3", "git_sha": "c1da82f", "os": "Linux x86_64", "env_label": "GitHub Actions \u00b7 Ubuntu x86_64", "media_type": "Ethernet", "rounds": 2, "shuffled": true, "ref_tool": "speedtest", "noise": {"ref_tool": "speedtest", "ref_spread_down_pct": 1.9, "ref_spread_up_pct": 11.9, "isp_noisy": false}, "remarks": "v0.11.0 (M3): Server-ACK OLS upload, 6-worker fixed-cadence loaded latency, RFC 5389 UDP STUN idle/loaded packet loss, native Windows IcmpSendEcho, Multi-Gigabit Stage A (up to 16 streams / 250 MB chunks / 1 MB buffers), --fastest picker, and --plan Saturation Guard.", "ci_run_url": "https://github.com/picogeeks/blip/actions/runs/51859470414", "regression_gate": {"passed": true, "checks": [{"name": "Stage 1 \u00b7 Synthetic Test", "detail": "6/6 profiles passed", "pass": true}, {"name": "Stage 2 \u00b7 Kernel Emulation", "detail": "4/4 profiles passed", "pass": true}, {"name": "Download Saturation vs Reference", "detail": "22619.6 vs ref 9180.7 Mbps (+146.4%; Stage 1+2 verified zero inflation)", "pass": true}, {"name": "Upload Accuracy vs Reference", "detail": "new |\u0394|=80.4% vs baseline |\u0394|=82.4%", "pass": true}, {"name": "Peak Memory Overhead", "detail": "10.8 MB vs 5.3 MB (+101.9%)", "pass": true}]}, "stage1": {"passed": 6, "total": 6, "all_passed": true, "profiles": [{"profile": "dsl-10m-2m", "description": "Slow asymmetric DSL (10 Mbps down / 2 Mbps up, 40 ms RTT) \u2014 stresses SO_SNDBUF upload accuracy", "expected": {"down_mbps": 10.0, "up_mbps": 2.0, "idle_rtt_ms": 40.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "expected_grade": "A+"}, "measured": {"down_mbps": 9.99, "up_mbps": 1.91, "down_mb": 7.6, "up_mb": 1.4, "server_received_up_mb": 1.52, "ping_ms": 40.2, "jitter_ms": 3.2, "down_latency_ms": 40.2, "up_latency_ms": 40.2, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 0.1, "tail_spike": false, "blip_score": "A+", "down_streams": 4, "up_streams": 2, "down_loss_pct": null, "up_loss_pct": null, "saturation": {"confident": true, "down_pct_of_plan": null, "down_steady_secs": 4.4, "up_pct_of_plan": null, "up_steady_secs": 4.8, "warnings": []}}, "errors": {"down_pct": -0.1, "up_pct": -4.5, "ping_ms": 0.2}, "pass": true}, {"profile": "regional-50m-75ms", "description": "High-RTT regional link (50/50 Mbps, 75 ms RTT) \u2014 stresses Stage-0 scaling & RTT upload overhead", "expected": {"down_mbps": 50.0, "up_mbps": 50.0, "idle_rtt_ms": 75.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "expected_grade": "A+"}, "measured": {"down_mbps": 49.96, "up_mbps": 50.05, "down_mb": 37.8, "up_mb": 36.0, "server_received_up_mb": 36.03, "ping_ms": 76.2, "jitter_ms": 7.1, "down_latency_ms": 75.2, "up_latency_ms": 75.2, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 3.1, "tail_spike": false, "blip_score": "A+", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": {"confident": true, "down_pct_of_plan": null, "down_steady_secs": 4.4, "up_pct_of_plan": null, "up_steady_secs": 4.5, "warnings": []}}, "errors": {"down_pct": -0.08, "up_pct": 0.1, "ping_ms": 1.2}, "pass": true}, {"profile": "fiber-100m-20ms", "description": "Symmetric fiber (100/100 Mbps, 20 ms RTT) \u2014 stresses 4->6 stream steady-state accuracy", "expected": {"down_mbps": 100.0, "up_mbps": 100.0, "idle_rtt_ms": 20.0, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "expected_grade": "A+"}, "measured": {"down_mbps": 99.54, "up_mbps": 99.49, "down_mb": 75.4, "up_mb": 74.7, "server_received_up_mb": 77.64, "ping_ms": 20.7, "jitter_ms": 2.8, "down_latency_ms": 20.2, "up_latency_ms": 20.2, "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 2.8, "tail_spike": false, "blip_score": "A+", "down_streams": 6, "up_streams": 6, "down_loss_pct": null, "up_loss_pct": null, "saturation": {"confident": true, "down_pct_of_plan": null, "down_steady_secs": 3.8, "up_pct_of_plan": null, "up_steady_secs": 3.5, "warnings": []}}, "errors": {"down_pct": -0.46, "up_pct": -0.51, "ping_ms": 0.7}, "pass": true}, {"profile": "bloat-steady-d", "description": "Steady Grade-D bufferbloat (50/25 Mbps, 20 ms idle -> +250 ms loaded)", "expected": {"down_mbps": 50.0, "up_mbps": 25.0, "idle_rtt_ms": 20.0, "down_bloat_ms": 250.0, "up_bloat_ms": 250.0, "expected_grade": "D"}, "measured": {"down_mbps": 49.96, "up_mbps": 25.21, "down_mb": 37.7, "up_mb": 18.9, "server_received_up_mb": 20.16, "ping_ms": 20.7, "jitter_ms": 2.0, "down_latency_ms": 270.2, "up_latency_ms": 270.2, "down_bloat_ms": 249.5, "up_bloat_ms": 249.5, "p95_bloat_ms": 254.9, "tail_spike": false, "blip_score": "D", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": {"confident": true, "down_pct_of_plan": null, "down_steady_secs": 4.4, "up_pct_of_plan": null, "up_steady_secs": 4.5, "warnings": []}}, "errors": {"down_pct": -0.08, "up_pct": 0.84, "ping_ms": 0.7}, "pass": true}, {"profile": "bloat-spiky", "description": "Alternating +320 ms lag spikes (60% duty cycle) \u2014 exposes sequential length-biased under-sampling", "expected": {"down_mbps": 50.0, "up_mbps": 50.0, "idle_rtt_ms": 20.0, "down_bloat_ms": 320.0, "up_bloat_ms": 320.0, "expected_grade": "D"}, "measured": {"down_mbps": 49.96, "up_mbps": 49.87, "down_mb": 50.2, "up_mb": 49.9, "server_received_up_mb": 51.52, "ping_ms": 20.7, "jitter_ms": 2.1, "down_latency_ms": 340.1, "up_latency_ms": 340.2, "down_bloat_ms": 319.4, "up_bloat_ms": 319.5, "p95_bloat_ms": 325.4, "tail_spike": false, "blip_score": "D", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": {"confident": true, "down_pct_of_plan": null, "down_steady_secs": 6.4, "up_pct_of_plan": null, "up_steady_secs": 6.5, "warnings": []}}, "errors": {"down_pct": -0.08, "up_pct": -0.26, "ping_ms": 0.7}, "pass": true}, {"profile": "idle-spike-resilience", "description": "Transient idle Wi-Fi hiccups (+180 ms on 2 idle probes) + steady +110 ms loaded bloat", "expected": {"down_mbps": 50.0, "up_mbps": 50.0, "idle_rtt_ms": 25.0, "down_bloat_ms": 110.0, "up_bloat_ms": 110.0, "expected_grade": "C"}, "measured": {"down_mbps": 49.96, "up_mbps": 49.86, "down_mb": 37.8, "up_mb": 37.4, "server_received_up_mb": 38.98, "ping_ms": 26.2, "jitter_ms": 26.3, "down_latency_ms": 135.2, "up_latency_ms": 135.2, "down_bloat_ms": 109.0, "up_bloat_ms": 109.0, "p95_bloat_ms": 119.0, "tail_spike": false, "blip_score": "C", "down_streams": 4, "up_streams": 4, "down_loss_pct": null, "up_loss_pct": null, "saturation": {"confident": true, "down_pct_of_plan": null, "down_steady_secs": 4.4, "up_pct_of_plan": null, "up_steady_secs": 4.5, "warnings": []}}, "errors": {"down_pct": -0.08, "up_pct": -0.28, "ping_ms": 1.2}, "pass": true}]}, "stage2": {"kernel": "7.0.0-1024-azure", "passed": 4, "total": 4, "all_passed": true, "profiles": [{"profile": "kernel-50m-20ms-fqcodel", "description": "50/25 Mbps, 20 ms RTT, fq_codel SQM \u2014 clean router baseline vs iperf3", "kernel_config": {"down_mbps": 50.0, "up_mbps": 25.0, "rtt_ms": 20.0, "loss_pct": 0.0, "qdisc": "fq_codel"}, "ground_truth": {"iperf3_down_mbps": 47.45, "iperf3_up_mbps": 24.12, "irtt": {"rtt_median_ms": 20.12, "packet_loss_pct": 0.0}}, "librespeed_cli": null, "blip": {"version": "0.11.0", "methodology_version": "M3", "down_mbps": 47.81, "up_mbps": 23.75, "ping_ms": 20.3, "jitter_ms": 0.1, "packet_loss_pct": 0.0, "loss_source": "icmp", "down_bloat_ms": 0.0, "up_bloat_ms": 0.3, "p95_bloat_ms": 0.7, "blip_score": "A+"}, "pass": true}, {"profile": "kernel-100m-40ms-fqcodel", "description": "100/100 Mbps, 40 ms RTT, fq_codel SQM \u2014 higher-BDP fiber saturation vs iperf3", "kernel_config": {"down_mbps": 100.0, "up_mbps": 100.0, "rtt_ms": 40.0, "loss_pct": 0.0, "qdisc": "fq_codel"}, "ground_truth": {"iperf3_down_mbps": 93.33, "iperf3_up_mbps": 95.8, "irtt": {"rtt_median_ms": 40.16, "packet_loss_pct": 0.0}}, "librespeed_cli": null, "blip": {"version": "0.11.0", "methodology_version": "M3", "down_mbps": 92.38, "up_mbps": 94.85, "ping_ms": 40.3, "jitter_ms": 0.1, "packet_loss_pct": 0.0, "loss_source": "icmp", "down_bloat_ms": 0.0, "up_bloat_ms": 0.2, "p95_bloat_ms": 5.8, "blip_score": "A+"}, "pass": true}, {"profile": "kernel-50m-20ms-bloated-fifo", "description": "50/25 Mbps, 20 ms RTT, deep kernel FIFO queue \u2014 real TCP bufferbloat", "kernel_config": {"down_mbps": 50.0, "up_mbps": 25.0, "rtt_ms": 20.0, "loss_pct": 0.0, "qdisc": "bfifo"}, "ground_truth": {"iperf3_down_mbps": 47.84, "iperf3_up_mbps": 23.98, "irtt": {"rtt_median_ms": 20.13, "packet_loss_pct": 0.0}}, "librespeed_cli": null, "blip": {"version": "0.11.0", "methodology_version": "M3", "down_mbps": 47.81, "up_mbps": 23.92, "ping_ms": 20.3, "jitter_ms": 0.1, "packet_loss_pct": 0.0, "loss_source": "icmp", "down_bloat_ms": 209.0, "up_bloat_ms": 11.1, "p95_bloat_ms": 243.3, "blip_score": "D"}, "pass": true}, {"profile": "kernel-50m-20ms-loss4pct", "description": "50/25 Mbps, 20 ms RTT, 4% real kernel netem packet loss \u2014 validates wire loss detection", "kernel_config": {"down_mbps": 50.0, "up_mbps": 25.0, "rtt_ms": 20.0, "loss_pct": 4.0, "qdisc": "fq_codel"}, "ground_truth": {"iperf3_down_mbps": 22.28, "iperf3_up_mbps": 15.07, "irtt": {"rtt_median_ms": 20.15, "packet_loss_pct": 3.0}}, "librespeed_cli": null, "blip": {"version": "0.11.0", "methodology_version": "M3", "down_mbps": 19.9, "up_mbps": 14.46, "ping_ms": 20.3, "jitter_ms": 31.6, "packet_loss_pct": 2.0, "loss_source": "icmp", "down_bloat_ms": 0.0, "up_bloat_ms": 0.0, "p95_bloat_ms": 0.7, "blip_score": "A+"}, "pass": true}]}, "stage3": [{"tool": "blip", "samples": 2, "streams": "16\u2193/6\u2191", "down_mbps": 22619.56, "down_delta": "+146.4%", "down_spread_pct": 6.1, "up_mbps": 1726.44, "up_delta": "-80.4%", "up_spread_pct": 23.0, "ping_ms": 37.7, "jitter_ms": 7.4, "packet_loss_pct": 0.0, "down_latency_ms": 48.8, "up_latency_ms": 38.15, "down_bloat_ms": 11.1, "up_bloat_ms": 1.45, "blip_score": "A", "elapsed_s": 17.61, "cpu_pct": 37.9, "peak_rss_mb": 10.8, "server": "speed.cloudflare.com (Anycast)"}, {"tool": "speedtest", "samples": 2, "streams": null, "down_mbps": 9180.7, "down_delta": "ref", "down_spread_pct": 1.9, "up_mbps": 8813.64, "up_delta": "ref", "up_spread_pct": 11.9, "ping_ms": 1.49, "jitter_ms": 0.02, "packet_loss_pct": 0.0, "down_latency_ms": 4.6, "up_latency_ms": 3.85, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 11.66, "cpu_pct": 39.15, "peak_rss_mb": 12.9, "server": "Ookla Nearest Server"}, {"tool": "speedtest-go", "samples": 2, "streams": null, "down_mbps": 10792.92, "down_delta": "+17.6%", "down_spread_pct": 5.4, "up_mbps": 5752.62, "up_delta": "-34.7%", "up_spread_pct": 12.4, "ping_ms": 1.93, "jitter_ms": 0.06, "packet_loss_pct": 50.0, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 23.42, "cpu_pct": 158.75, "peak_rss_mb": 20.9, "server": "Ookla Server (speedtest-go)"}, {"tool": "cfspeedtest", "samples": 2, "streams": null, "down_mbps": 2124.72, "down_delta": "-76.9%", "down_spread_pct": 20.5, "up_mbps": 746.69, "up_delta": "-91.5%", "up_spread_pct": 72.0, "ping_ms": 34.95, "jitter_ms": 16.72, "packet_loss_pct": null, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 10.77, "cpu_pct": 5.35, "peak_rss_mb": 44.0, "server": "speed.cloudflare.com (Anycast)"}, {"tool": "cloudflare-speed-cli", "samples": 2, "streams": "6\u2193/6\u2191", "down_mbps": 4120.59, "down_delta": "-55.1%", "down_spread_pct": 24.2, "up_mbps": 1850.5, "up_delta": "-79.0%", "up_spread_pct": 9.1, "ping_ms": 36.36, "jitter_ms": 53.07, "packet_loss_pct": 0.0, "down_latency_ms": 36.6, "up_latency_ms": 40.9, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 28.09, "cpu_pct": 26.9, "peak_rss_mb": 13.55, "server": "speed.cloudflare.com (Anycast)"}, {"tool": "ndt7-client", "samples": 2, "streams": null, "down_mbps": 432.11, "down_delta": "-95.3%", "down_spread_pct": 4.0, "up_mbps": 440.98, "up_delta": "-95.0%", "up_spread_pct": 41.8, "ping_ms": 56.47, "jitter_ms": null, "packet_loss_pct": 0.09, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 20.77, "cpu_pct": 7.2, "peak_rss_mb": 19.9, "server": "M-Lab ndt7 Server"}, {"tool": "librespeed-cli", "samples": 2, "streams": null, "down_mbps": 4080.72, "down_delta": "-55.6%", "down_spread_pct": 13.1, "up_mbps": 1871.14, "up_delta": "-78.8%", "up_spread_pct": 44.5, "ping_ms": 8.14, "jitter_ms": 0.09, "packet_loss_pct": null, "down_latency_ms": null, "up_latency_ms": null, "down_bloat_ms": null, "up_bloat_ms": null, "blip_score": null, "elapsed_s": 48.19, "cpu_pct": 28.85, "peak_rss_mb": 21.25, "server": "LibreSpeed Public Node"}]}]};
+const RELEASES = LEDGER.releases || [];
+const sel = document.getElementById('releaseSelect');
+let curIdx = RELEASES.length - 1;
+
+RELEASES.forEach((r, i) => {
+  sel.add(new Option(`v${r.blip_version} (${r.methodology_version || '--'}) · ${r.env_label} · ${r.date}`, String(i)));
+});
+if (curIdx >= 0) sel.value = String(curIdx);
+
+function pill(text, cls) { return `<span class="pill ${cls}">${text}</span>`; }
+function fmt(v, d=2, s='') { return v == null ? '--' : `${Number(v).toFixed(d)}${s}`; }
+function fmtNum(v, d=1) { return v == null ? '--' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); }
+function deltaCls(delta, verifiedClean=false) {
+  if (!delta || delta === 'ref' || delta === '--') return 'info';
+  const val = parseFloat(delta);
+  if (isNaN(val)) return 'info';
+  if (Math.abs(val) <= 10) return 'good';
+  if (val > 10) return verifiedClean ? 'good' : 'info';
+  return 'neutral';
+}
+
+function render() {
+  if (!RELEASES.length) {
+    document.getElementById('releaseMeta').textContent = 'Awaiting next GitHub Actions CI release benchmark run.';
+    document.getElementById('scorecard').innerHTML = '';
+    document.getElementById('remarkWrap').innerHTML = '<div class="remark-box">Public benchmark records are populated exclusively from GitHub Actions CI release runs (comparing shipped versions such as v0.10.2 vs v0.11.0).</div>';
+    document.getElementById('stage1Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 1 run.</td></tr>';
+    document.getElementById('stage2Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 2 run.</td></tr>';
+    document.getElementById('stage3Body').innerHTML = '<tr><td colspan="10" style="color:var(--muted)">Awaiting CI Stage 3 run.</td></tr>';
+    document.getElementById('ledgerBody').innerHTML = '<tr><td colspan="8" style="color:var(--muted)">No CI release entries published yet.</td></tr>';
+    return;
+  }
+  const r = RELEASES[curIdx];
+  const ciLink = r.ci_run_url ? ` · <a href="${r.ci_run_url}" target="_blank" rel="noopener">GitHub Actions Run ↗</a>` : '';
+  document.getElementById('releaseMeta').innerHTML =
+    `Release <b>v${r.blip_version}</b> (${r.git_sha}) · Methodology <b>${r.methodology_version || '--'}</b> · ${r.env_label} (${r.os}) · ${r.date}${ciLink}`;
+
+  const s1 = r.stage1 || r.lab;
+  const s2 = r.stage2;
+  const s3 = r.stage3 || r.field_summary || [];
+  const blip = s3.find(x => x.tool === 'blip') || {};
+  const cfPeer = s3.find(x => x.tool === 'cloudflare-speed-cli');
+  const verifiedClean = Boolean(s1 && s1.all_passed && (!s2 || s2.all_passed));
+  const cfRatio = cfPeer && cfPeer.down_mbps > 0 && blip.down_mbps > 0
+    ? `${(blip.down_mbps / cfPeer.down_mbps).toFixed(1)}× vs cloudflare-speed-cli`
+    : null;
+  const s1Pass = s1 ? `${s1.passed}/${s1.total}` : '--';
+  const s1Cls = s1 ? (s1.all_passed ? 'good' : 'warn') : 'info';
+  const s2Pass = s2 ? `${s2.passed}/${s2.total}` : '--';
+  const s2Cls = s2 ? (s2.all_passed ? 'good' : 'warn') : 'info';
+  const gatePass = r.regression_gate ? r.regression_gate.passed : (s1 ? s1.all_passed : true);
+
+  document.getElementById('scorecard').innerHTML = `
+    <div class="card"><div class="kpi-lbl">Stage 1 · Synthetic</div><div class="kpi-val">${s1Pass}</div><div class="kpi-sub">${pill(s1 && s1.all_passed ? 'ALL PASS' : (s1 ? 'NEEDS WORK' : 'PENDING'), s1Cls)} Simulator suite</div></div>
+    <div class="card"><div class="kpi-lbl">Stage 2 · Kernel Netem</div><div class="kpi-val">${s2Pass}</div><div class="kpi-sub">${pill(s2 && s2.all_passed ? 'ALL PASS' : (s2 ? 'NEEDS WORK' : 'PENDING'), s2Cls)} vs iperf3 &amp; irtt</div></div>
+    <div class="card"><div class="kpi-lbl">Stage 3 · CI Throughput</div><div class="kpi-val" style="color:var(--good)">${fmtNum(blip.down_mbps, 0)} / ${fmtNum(blip.up_mbps, 0)}</div><div class="kpi-sub">Mbps · ${cfRatio ? pill(cfRatio, 'good') : pill(blip.down_delta || '--', deltaCls(blip.down_delta, verifiedClean))}</div></div>
+    <div class="card"><div class="kpi-lbl">Footprint &amp; Gate</div><div class="kpi-val" style="color:var(--accent)">${fmt(blip.peak_rss_mb, 1, ' MB')}</div><div class="kpi-sub">CPU ${fmt(blip.cpu_pct, 1, '%')} · ${pill(gatePass ? 'NO REGRESSION' : 'REGRESSION', gatePass ? 'good' : 'bad')}</div></div>
+  `;
+
+  document.getElementById('remarkWrap').innerHTML = r.remarks
+    ? `<div class="remark-box"><b>Release Notes (v${r.blip_version}):</b> ${r.remarks}</div>`
+    : '';
+
+  document.getElementById('stage1Body').innerHTML = s1 && s1.profiles && s1.profiles.length
+    ? s1.profiles.map(p => `
+      <tr>
+        <td><b>${p.profile}</b><div style="font-size:11px;color:var(--muted)">${p.description}</div></td>
+        <td>${p.expected.down_mbps} → <b>${fmt(p.measured.down_mbps, 1)}</b> (${p.errors.down_pct >= 0 ? '+' : ''}${p.errors.down_pct}%)</td>
+        <td>${p.expected.up_mbps} → <b>${fmt(p.measured.up_mbps, 1)}</b> (${p.errors.up_pct >= 0 ? '+' : ''}${p.errors.up_pct}%)</td>
+        <td>${p.expected.idle_rtt_ms} → <b>${fmt(p.measured.ping_ms, 1)} ms</b></td>
+        <td>+${fmt(p.measured.down_bloat_ms, 0)} / +${fmt(p.measured.up_bloat_ms, 0)} (p95 +${fmt(p.measured.p95_bloat_ms, 0)})</td>
+        <td><b>${p.measured.blip_score || '--'}</b> <span style="color:var(--muted)">(exp ${p.expected.expected_grade || '--'})</span></td>
+        <td>${pill(p.pass ? 'PASS' : 'FAIL', p.pass ? 'good' : 'bad')}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="7" style="color:var(--muted)">No Stage 1 data attached to this release entry.</td></tr>';
+
+  document.getElementById('stage2Body').innerHTML = s2 && s2.profiles && s2.profiles.length
+    ? s2.profiles.map(p => {
+      const kc = p.kernel_config || {};
+      const gt = p.ground_truth || {};
+      const b = p.blip || {};
+      return `
+      <tr>
+        <td><b>${p.profile}</b><div style="font-size:11px;color:var(--muted)">${p.description}</div></td>
+        <td><code>${kc.qdisc || '--'}</code>${kc.loss_pct ? ` · ${kc.loss_pct}% loss` : ''}</td>
+        <td>${fmt(gt.iperf3_down_mbps, 1)} / ${fmt(gt.iperf3_up_mbps, 1)} Mbps</td>
+        <td><b>${fmt(b.down_mbps, 1)} / ${fmt(b.up_mbps, 1)} Mbps</b></td>
+        <td>${fmt(b.ping_ms, 1)} ms · +${fmt(b.down_bloat_ms, 0)}/+${fmt(b.up_bloat_ms, 0)} ms (${b.blip_score || '--'})</td>
+        <td>${fmt(b.packet_loss_pct, 1, '%')} (${b.loss_source || '--'})</td>
+        <td>${pill(p.pass ? 'PASS' : 'FAIL', p.pass ? 'good' : 'bad')}</td>
+      </tr>`;
+    }).join('')
+    : '<tr><td colspan="7" style="color:var(--muted)">No Stage 2 Linux kernel emulation data attached to this release entry.</td></tr>';
+
+  document.getElementById('stage3Body').innerHTML = s3.length
+    ? s3.map(x => `
+      <tr style="${x.tool === 'blip' ? 'background:rgba(56,189,248,.06)' : ''}">
+        <td><b>${x.tool}</b><div style="font-size:11px;color:var(--muted)">${x.server || '--'}</div></td>
+        <td>${x.streams || '--'}</td>
+        <td><b>${fmtNum(x.down_mbps, 1)}</b></td>
+        <td>${pill(x.down_delta || '--', deltaCls(x.down_delta, x.tool === 'blip' && verifiedClean))}</td>
+        <td>${fmtNum(x.up_mbps, 1)}</td>
+        <td>${pill(x.up_delta || '--', deltaCls(x.up_delta, x.tool === 'blip' && verifiedClean))}</td>
+        <td>${fmt(x.ping_ms, 1)} / ${fmt(x.jitter_ms, 1)}</td>
+        <td>${fmt(x.down_latency_ms, 1)} / ${fmt(x.up_latency_ms, 1)}</td>
+        <td><b>${x.blip_score || '--'}</b></td>
+        <td>${fmt(x.cpu_pct, 1, '%')} / ${fmt(x.peak_rss_mb, 1, ' MB')}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="10" style="color:var(--muted)">No Stage 3 comparison runs attached to this release entry.</td></tr>';
+
+  document.getElementById('ledgerBody').innerHTML = RELEASES.slice().reverse().map((row, revI) => {
+    const idx = RELEASES.length - 1 - revI;
+    const rs3 = row.stage3 || row.field_summary || [];
+    const fb = rs3.find(x => x.tool === 'blip') || {};
+    const rs1 = row.stage1 || row.lab;
+    const rs2 = row.stage2;
+    const lp1 = rs1 ? `${rs1.passed}/${rs1.total}` : '--';
+    const lp2 = rs2 ? `${rs2.passed}/${rs2.total}` : '--';
+    const gp = row.regression_gate ? row.regression_gate.passed : (rs1 ? rs1.all_passed : true);
+    return `<tr style="cursor:pointer;${idx===curIdx?'background:#1a2332':''}" data-i="${idx}">
+      <td><b>v${row.blip_version}</b> <span style="color:var(--muted)">(${row.git_sha})</span></td>
+      <td>${row.methodology_version || '--'}</td>
+      <td>${row.env_label}</td>
+      <td>${pill(lp1, rs1 && rs1.all_passed ? 'good' : 'warn')}</td>
+      <td>${pill(lp2, rs2 ? (rs2.all_passed ? 'good' : 'warn') : 'info')}</td>
+      <td>${fmtNum(fb.down_mbps, 0)} / ${fmtNum(fb.up_mbps, 0)}</td>
+      <td>${pill(gp ? 'PASS' : 'FAIL', gp ? 'good' : 'bad')}</td>
+      <td style="max-width:340px">${row.remarks || '--'}</td>
+    </tr>`;
+  }).join('');
+}
+
+sel.onchange = () => { curIdx = Number(sel.value); render(); };
+document.getElementById('ledgerBody').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-i]');
+  if (!tr) return;
+  curIdx = Number(tr.dataset.i);
+  sel.value = String(curIdx);
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+render();
+</script>
+</body>
+</html>
