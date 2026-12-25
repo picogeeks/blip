@@ -58,7 +58,7 @@ python3 blip-bench/stage3_field.py --rounds 3 --shuffle \
 | `kernel-50m-20ms-fqcodel` | `50/25 Mbps` `htb` + `fq_codel`, `20 ms` `netem` | Clean SQM router throughput vs. `iperf3` & low bufferbloat |
 | `kernel-100m-40ms-fqcodel` | `100/100 Mbps` `htb` + `fq_codel`, `40 ms` `netem` | Higher-BDP multi-stream TCP saturation vs. `iperf3` |
 | `kernel-50m-20ms-bloated-fifo` | `50/25 Mbps` `htb` + `1500 KB bfifo`, `20 ms` `netem` | Real Linux TCP CUBIC queue filling & bufferbloat detection |
-| `kernel-50m-20ms-loss2pct` | `50/25 Mbps` `htb` + `fq_codel`, `20 ms` + `2%` `netem` loss | Real kernel packet drop detection vs. `irtt` |
+| `kernel-50m-20ms-loss4pct` | `50/25 Mbps` `htb` + `fq_codel`, `20 ms` + `4%` `netem` loss (`100` ICMP probes) | Real kernel packet drop detection vs. `irtt` |
 
 ---
 

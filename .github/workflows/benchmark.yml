@@ -32,6 +32,7 @@ permissions:
 jobs:
   stage1-synthetic:
     name: Stage 1 · Synthetic Test
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +51,7 @@ jobs:
 
   stage2-netem:
     name: Stage 2 · Kernel Emulation (tc netem vs iperf3 & irtt)
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

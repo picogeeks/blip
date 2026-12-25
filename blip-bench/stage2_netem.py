@@ -58,6 +58,7 @@ class KernelProfile:
     qdisc: str = "fq_codel"  # "fq_codel" (clean SQM) or "bfifo" (bloated buffer)
     bfifo_limit_kb: int = 1200  # ~200-400 ms of real kernel queue at 25-50 Mbps
     duration_s: int = 8
+    bufferbloat_mode: bool = False
     expect_bloat_min_ms: float | None = None
     expect_bloat_max_ms: float | None = None
     expect_loss_min_pct: float | None = None
@@ -95,16 +96,17 @@ PROFILES: list[KernelProfile] = [
         expect_bloat_min_ms=80.0,
     ),
     KernelProfile(
-        name="kernel-50m-20ms-loss2pct",
-        description="50/25 Mbps, 20 ms RTT, 2% real kernel netem packet loss — validates wire loss detection",
+        name="kernel-50m-20ms-loss4pct",
+        description="50/25 Mbps, 20 ms RTT, 4% real kernel netem packet loss — validates wire loss detection",
         down_mbps=50.0,
         up_mbps=25.0,
         rtt_ms=20.0,
-        loss_pct=2.0,
+        loss_pct=4.0,
         qdisc="fq_codel",
+        bufferbloat_mode=True,  # 100 ICMP probes -> P(0 drops at 4% loss) = 1.7% (vs 36.4% at 2%/50)
         expect_loss_min_pct=0.5,
-        expect_loss_max_pct=12.0,
-        throughput_tol_vs_iperf_pct=35.0,  # TCP under 2% loss has higher natural variance
+        expect_loss_max_pct=15.0,
+        throughput_tol_vs_iperf_pct=35.0,  # TCP under 4% loss has higher natural variance
     ),
 ]
 
@@ -379,16 +381,19 @@ def run_librespeed_in_netns(local_json: Path) -> dict[str, Any] | None:
         return None
 
 
-def run_blip_in_netns(blip_bin: Path, duration_s: int) -> dict[str, Any]:
+def run_blip_in_netns(blip_bin: Path, duration_s: int, bufferbloat_mode: bool = False) -> dict[str, Any]:
+    cmd = [
+        "ip", "netns", "exec", NS_CLI, str(blip_bin),
+        "--cli", "--no-save", "--no-update-check", "--json",
+        "--server", "http://10.201.2.2:8080/",
+        "--duration", str(duration_s),
+    ]
+    if bufferbloat_mode:
+        cmd.append("--bufferbloat")
     proc = sh(
-        [
-            "ip", "netns", "exec", NS_CLI, str(blip_bin),
-            "--cli", "--no-save", "--no-update-check", "--json",
-            "--server", "http://10.201.2.2:8080/",
-            "--duration", str(duration_s),
-        ],
+        cmd,
         check=True,
-        timeout=duration_s * 6 + 30,
+        timeout=duration_s * 6 + 45,
     )
     return json.loads(proc.stdout)
 
@@ -492,7 +497,7 @@ def main() -> int:
             iperf_ul = run_iperf3_ground_truth(p.duration_s, reverse=False)
             irtt_res = run_irtt_ground_truth()
             ls_res = run_librespeed_in_netns(ls_json)
-            blip_data = run_blip_in_netns(args.blip_bin, p.duration_s)
+            blip_data = run_blip_in_netns(args.blip_bin, p.duration_s, p.bufferbloat_mode)
 
             b_dl = float(blip_data.get("download_mbps", 0.0))
             b_ul = float(blip_data.get("upload_mbps", 0.0))
