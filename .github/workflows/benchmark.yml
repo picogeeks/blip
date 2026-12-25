@@ -1,12 +1,19 @@
-name: Benchmark (Manual)
+name: Benchmark (Tier-1 Lab & Tier-2 Field)
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/engine.rs'
+      - 'src/bufferbloat.rs'
+      - 'src/servers.rs'
+      - 'scripts/lab_bench.py'
   workflow_dispatch:
     inputs:
       rounds:
-        description: 'Number of interleaved rounds'
+        description: 'Number of shuffled interleaved rounds for Tier-2 field benchmark'
         required: false
-        default: '2'
+        default: '3'
         type: string
       tag:
         description: 'Tag label for the benchmark report'
@@ -18,13 +25,32 @@ permissions:
   contents: read
 
 jobs:
-  benchmark:
+  synthetic-lab:
+    name: Tier-1 Synthetic Ground-Truth Lab
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build blip (release)
+        run: cargo build --release
+      - name: Run Tier-1 Synthetic Ground-Truth Lab (hard gate)
+        run: |
+          python3 scripts/lab_bench.py --assert --json-out /tmp/lab-ci.json
+      - name: Upload lab report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blip-tier1-lab
+          path: /tmp/lab-ci.json
 
+  field-benchmark:
+    name: Tier-2 Datacenter Multi-CLI Benchmark
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       - name: Install Ookla speedtest CLI
@@ -38,17 +64,27 @@ jobs:
           sudo tar -xzf "$TMP_TGZ" -C /usr/local/bin speedtest
           speedtest --version
 
+      - name: Install optional Cloudflare & M-Lab CLIs (best-effort)
+        continue-on-error: true
+        run: |
+          cargo install cfspeedtest --locked || true
+          go install github.com/m-lab/ndt7-client-go/cmd/ndt7-client@latest || true
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
       - name: Build blip (release)
         run: cargo build --release
 
-      - name: Run benchmark (blip vs speedtest)
+      - name: Run Tier-1 Lab + Tier-2 Multi-CLI Benchmark
         env:
           BENCH_ROUNDS: ${{ inputs.rounds }}
           BENCH_TAG: ${{ inputs.tag }}
         run: |
+          python3 scripts/lab_bench.py --assert --json-out /tmp/lab-field.json
           python3 scripts/benchmark.py \
             --rounds "${BENCH_ROUNDS}" \
-            --tools blip,speedtest \
+            --shuffle \
+            --tools blip,speedtest,cfspeedtest,ndt7-client,librespeed-cli \
+            --lab-json /tmp/lab-field.json \
             --tag "${BENCH_TAG}"
 
       - name: Publish summary table
@@ -59,3 +95,13 @@ jobs:
           else
             echo "No benchmark report generated." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blip-tier2-benchmark
+          path: |
+            benchmarks/latest.md
+            benchmarks/report.html
+            /tmp/lab-field.json

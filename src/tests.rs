@@ -1017,7 +1017,7 @@ fn test_multistream_mock_server_and_cancel() {
         streams: Some(3),
         max_down_bytes: 5_000_000,
         max_up_bytes: 5_000_000,
-        bufferbloat_mode: false,
+        ..TestOptions::default()
     };
     let res = runner.run_test_with_options(&server, opts).unwrap();
     assert!(res.down_mbps > 0.0);
@@ -1428,12 +1428,12 @@ fn test_idle_ping_reuses_warm_keepalive_and_server_timing() {
         streams: Some(2),
         max_down_bytes: 2_000_000,
         max_up_bytes: 2_000_000,
-        bufferbloat_mode: false,
+        ..TestOptions::default()
     };
     let res = runner.run_test_with_options(&server, opts).unwrap();
 
-    // Warmup + 10 timed probes = 11 requests all reusing a single warm keep-alive socket!
-    assert_eq!(idle_ping_reqs.load(Ordering::Relaxed), 11);
+    // Warmup + 16 paced timed probes = 17 requests all reusing a single warm keep-alive socket!
+    assert_eq!(idle_ping_reqs.load(Ordering::Relaxed), 17);
     assert_eq!(idle_ping_tcp_conns.load(Ordering::Relaxed), 1);
     let min_srv_ms = idle_srv_sleeps_ms
         .lock()
@@ -1516,7 +1516,9 @@ fn test_early_cap_steady_state_excludes_warmup() {
 
 #[test]
 fn test_upload_helpers_incompressible_and_chunk_sizing() {
-    use crate::engine::{adaptive_upload_chunk_bytes, generate_incompressible_buf};
+    use crate::engine::{
+        adaptive_upload_chunk_bytes, compute_upload_acked_mbps, generate_incompressible_buf,
+    };
     use std::collections::HashSet;
 
     let buf = generate_incompressible_buf(65_536);
@@ -1530,14 +1532,35 @@ fn test_upload_helpers_incompressible_and_chunk_sizing() {
     // Ensure not trivially repeating every 256 bytes
     assert_ne!(&buf[0..32], &buf[256..288]);
 
-    // Throughput-scaled upload chunk sizes (decimal SI bytes)
-    assert_eq!(adaptive_upload_chunk_bytes(2.0, false), 512_000);
-    assert_eq!(adaptive_upload_chunk_bytes(20.0, false), 1_000_000);
-    assert_eq!(adaptive_upload_chunk_bytes(80.0, false), 4_000_000);
-    assert_eq!(adaptive_upload_chunk_bytes(300.0, false), 8_000_000);
-    assert_eq!(adaptive_upload_chunk_bytes(1000.0, false), 16_000_000);
-    // Postman Echo caps at 1 MB
+    // Throughput-scaled upload chunk sizes (decimal SI bytes, M3 ladder)
+    assert_eq!(adaptive_upload_chunk_bytes(2.0, false), 128_000);
+    assert_eq!(adaptive_upload_chunk_bytes(10.0, false), 256_000);
+    assert_eq!(adaptive_upload_chunk_bytes(35.0, false), 512_000);
+    assert_eq!(adaptive_upload_chunk_bytes(100.0, false), 1_000_000);
+    assert_eq!(adaptive_upload_chunk_bytes(300.0, false), 4_000_000);
+    assert_eq!(adaptive_upload_chunk_bytes(800.0, false), 8_000_000);
+    assert_eq!(adaptive_upload_chunk_bytes(2000.0, false), 16_000_000);
+    // Postman Echo caps at 64 KB
     assert_eq!(adaptive_upload_chunk_bytes(1000.0, true), 65_536);
+
+    // OLS Server-ACK upload slope: constant 50 Mbps (6.25 MB/s) after 1.2s warmup,
+    // ignoring noisy slow-start points prior to 1.2s.
+    let acks = vec![
+        (0.2, 128_000),
+        (0.6, 512_000),
+        (1.5, 5_000_000),
+        (2.3, 10_000_000),
+        (3.1, 15_000_000),
+        (3.9, 20_000_000),
+        (4.7, 25_000_000),
+    ];
+    let mbps = compute_upload_acked_mbps(&acks, 1.2).expect("OLS slope should succeed");
+    assert!(
+        (mbps - 50.0).abs() < 1e-6,
+        "expected exact 50.0 Mbps OLS slope, got {mbps}"
+    );
+    // Too few steady ACKs -> None (triggers steady-state fallback)
+    assert!(compute_upload_acked_mbps(&[(0.5, 100_000), (1.5, 200_000)], 1.2).is_none());
 }
 
 #[test]
@@ -1957,7 +1980,7 @@ fn test_static_http_ping_handles_servers_that_drop_head() {
         streams: Some(2),
         max_down_bytes: 2_000_000,
         max_up_bytes: 2_000_000,
-        bufferbloat_mode: false,
+        ..TestOptions::default()
     };
     let res = runner.run_test_with_options(&server, opts).unwrap();
     assert_eq!(head_hits.load(Ordering::Relaxed), 0);
@@ -2352,7 +2375,7 @@ fn test_static_http_six_stream_download_avoids_range_416() {
         streams: Some(6),
         max_down_bytes: 4_000_000,
         max_up_bytes: 2_000_000,
-        bufferbloat_mode: false,
+        ..TestOptions::default()
     };
     let res = runner.run_test_with_options(&server, opts).unwrap();
     assert_eq!(download_range_hits.load(Ordering::Relaxed), 0);
@@ -3021,6 +3044,282 @@ fn test_speed_unit_and_100gbps_cell_alignment() {
     let mbps_args = CliArgs::try_parse_from(["blip", "--history", "--unit", "mbps"]).unwrap();
     assert_eq!(mbps_args.unit.as_deref(), Some("mbps"));
     assert!(CliArgs::try_parse_from(["blip", "--history", "--unit", "bps"]).is_err());
+}
+
+#[test]
+fn test_udp_stun_packet_loss_mock_zero_and_ten_percent() {
+    use crate::engine::measure_udp_stun_loss_addr;
+    use std::net::UdpSocket;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let spawn_mock_stun = |drop_every_nth: Option<usize>| {
+        let srv = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap();
+        srv.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            let mut seen = 0usize;
+            while !stop_bg.load(Ordering::Relaxed) {
+                match srv.recv_from(&mut buf) {
+                    Ok((n, peer)) if n >= 20 && buf[0] == 0x00 && buf[1] == 0x01 => {
+                        seen += 1;
+                        if drop_every_nth.is_some_and(|k| seen.is_multiple_of(k)) {
+                            continue;
+                        }
+                        // Send a valid RFC 5389 Binding Success Response echoing cookie + TxID.
+                        let mut resp = [0u8; 20];
+                        resp[0] = 0x01;
+                        resp[1] = 0x01;
+                        resp[4..20].copy_from_slice(&buf[4..20]);
+                        let _ = srv.send_to(&resp, peer);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    let cancel = AtomicBool::new(false);
+
+    // 0% loss mock
+    let (addr0, stop0, h0) = spawn_mock_stun(None);
+    let (loss0, sent0, recv0) = measure_udp_stun_loss_addr(addr0, 20, 2, &cancel, None).unwrap();
+    stop0.store(true, Ordering::Relaxed);
+    let _ = h0.join();
+    assert_eq!(sent0, 20);
+    assert_eq!(recv0, 20);
+    assert!((loss0 - 0.0).abs() < 1e-6, "expected 0% loss, got {loss0}");
+
+    // Exact 10% simulated packet drop (drops 2 out of 20 packets)
+    let (addr10, stop10, h10) = spawn_mock_stun(Some(10));
+    let (loss10, sent10, recv10) =
+        measure_udp_stun_loss_addr(addr10, 20, 2, &cancel, None).unwrap();
+    stop10.store(true, Ordering::Relaxed);
+    let _ = h10.join();
+    assert_eq!(sent10, 20);
+    assert_eq!(recv10, 18);
+    assert!((loss10 - 10.0).abs() < 1e-6, "expected 10% loss, got {loss10}");
+}
+
+#[test]
+fn test_resolve_idle_packet_loss_chain() {
+    use crate::engine::resolve_idle_packet_loss;
+
+    // Healthy UDP takes top priority
+    assert_eq!(
+        resolve_idle_packet_loss(Some(0.5), Some(2.0), 0.0),
+        (0.5, "udp".to_string())
+    );
+    // Firewalled UDP (100% loss while HTTP succeeded) falls through to ICMP
+    assert_eq!(
+        resolve_idle_packet_loss(Some(100.0), Some(2.0), 0.0),
+        (2.0, "icmp".to_string())
+    );
+    // Both UDP and ICMP firewalled -> falls through to HTTP
+    assert_eq!(
+        resolve_idle_packet_loss(Some(100.0), Some(100.0), 0.0),
+        (0.0, "http".to_string())
+    );
+    // No UDP -> ICMP -> HTTP
+    assert_eq!(
+        resolve_idle_packet_loss(None, Some(4.0), 0.0),
+        (4.0, "icmp".to_string())
+    );
+    assert_eq!(
+        resolve_idle_packet_loss(None, None, 6.25),
+        (6.25, "http".to_string())
+    );
+    // Genuine total outage (UDP + HTTP both 100%) preserves UDP
+    assert_eq!(
+        resolve_idle_packet_loss(Some(100.0), Some(100.0), 100.0),
+        (100.0, "udp".to_string())
+    );
+}
+
+#[test]
+fn test_multigigabit_stream_scaling() {
+    use crate::engine::adaptive_target_streams;
+
+    assert_eq!(adaptive_target_streams(5.0), 2);
+    assert_eq!(adaptive_target_streams(50.0), 4);
+    assert_eq!(adaptive_target_streams(250.0), 6);
+    assert_eq!(adaptive_target_streams(900.0), 8);
+    assert_eq!(adaptive_target_streams(2000.0), 12);
+    assert_eq!(adaptive_target_streams(4500.0), 16);
+}
+
+#[test]
+fn test_plan_parsing_config_and_saturation_guard() {
+    use crate::engine::{compute_ramp_ratio, evaluate_saturation, parse_plan_speeds};
+
+    assert_eq!(parse_plan_speeds("300").unwrap(), (300.0, None));
+    assert_eq!(parse_plan_speeds("300/100").unwrap(), (300.0, Some(100.0)));
+    assert_eq!(
+        parse_plan_speeds(" 1000 / 500.5 ").unwrap(),
+        (1000.0, Some(500.5))
+    );
+    assert!(parse_plan_speeds("").is_err());
+    assert!(parse_plan_speeds("0").is_err());
+    assert!(parse_plan_speeds("-50").is_err());
+    assert!(parse_plan_speeds("300/100/50").is_err());
+    assert!(parse_plan_speeds("abc").is_err());
+
+    // Config persistence + CLI override for plan_down_mbps / plan_up_mbps
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("config.json");
+    std::fs::write(
+        &cfg_path,
+        r#"{"plan_down_mbps": 500, "plan_up_mbps": 250}"#,
+    )
+    .unwrap();
+    let (cfg, issues) = load_config(Some(&cfg_path));
+    assert!(issues.is_empty(), "unexpected config issues: {issues:?}");
+    assert_eq!(cfg.plan_down_mbps, Some(500.0));
+    assert_eq!(cfg.plan_up_mbps, Some(250.0));
+
+    let cli = CliOverrides {
+        plan_down_mbps: Some(300.0),
+        ..Default::default()
+    };
+    let resolved = resolve_settings(&cli, &cfg);
+    assert_eq!(resolved.plan_down_mbps, Some(300.0));
+    assert_eq!(resolved.plan_up_mbps, Some(250.0));
+
+    // Saturated link (>=75% of plan, >=2.5s steady, flat ramp) -> confident
+    let ok = evaluate_saturation(280.0, 92.0, Some(300.0), Some(100.0), 6.5, 6.2, Some(1.02), Some(0.99));
+    assert!(ok.confident);
+    assert!(ok.warnings.is_empty());
+    assert_eq!(ok.down_pct_of_plan, Some(93.3));
+    assert_eq!(ok.up_pct_of_plan, Some(92.0));
+
+    // Under-saturated Wi-Fi (<75% of plan) -> not confident with explicit warning
+    let low = evaluate_saturation(120.0, 95.0, Some(300.0), Some(100.0), 6.5, 6.2, Some(1.01), Some(1.00));
+    assert!(!low.confident);
+    assert_eq!(low.down_pct_of_plan, Some(40.0));
+    assert!(low.warnings.iter().any(|w| w.contains("<75%")));
+
+    // Short steady window + late TCP ramp -> not confident
+    let short = evaluate_saturation(100.0, 50.0, None, None, 1.5, 5.0, Some(1.65), Some(1.05));
+    assert!(!short.confident);
+    assert_eq!(short.warnings.len(), 2);
+
+    // Ramp ratio helper on flat vs ramping slices
+    let flat: Vec<(f64, f64)> = (12..=32).map(|i| (i as f64 * 0.1, 100.0)).collect();
+    assert!((compute_ramp_ratio(&flat, 1.2).unwrap() - 1.0).abs() < 1e-6);
+    let mut ramping: Vec<(f64, f64)> = (12..=27).map(|i| (i as f64 * 0.1, 50.0)).collect();
+    ramping.extend((28..=32).map(|i| (i as f64 * 0.1, 100.0)));
+    assert!(compute_ramp_ratio(&ramping, 1.2).unwrap() > 1.8);
+}
+
+#[test]
+fn test_pick_fastest_server_mock_offline() {
+    use crate::servers::{pick_fastest_server, ProviderKind, ServerSpec};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let spawn_ping_server = |delay_ms: u64| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+                        std::thread::spawn(move || {
+                            let mut buf = [0u8; 2048];
+                            // Handle warmup + timed request on keep-alive connection.
+                            for _ in 0..4 {
+                                match sock.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {
+                                        if delay_ms > 0 {
+                                            std::thread::sleep(Duration::from_millis(delay_ms));
+                                        }
+                                        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+                                        if sock.write_all(resp.as_bytes()).is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    let (slow_addr, stop_slow, h_slow) = spawn_ping_server(95);
+    let (fast_addr, stop_fast, h_fast) = spawn_ping_server(5);
+
+    let catalog = vec![
+        ServerSpec {
+            id: "mock-slow".to_string(),
+            name: "Mock Slow".to_string(),
+            country: "DE".to_string(),
+            location: "Slow, DE".to_string(),
+            provider: ProviderKind::LibreSpeed,
+            host: format!("127.0.0.1:{}", slow_addr.port()),
+            ping_url: format!("http://127.0.0.1:{}/empty", slow_addr.port()),
+            down_url: format!("http://127.0.0.1:{}/garbage", slow_addr.port()),
+            up_url: format!("http://127.0.0.1:{}/empty", slow_addr.port()),
+        },
+        ServerSpec {
+            id: "mock-fast".to_string(),
+            name: "Mock Fast".to_string(),
+            country: "DE".to_string(),
+            location: "Fast, DE".to_string(),
+            provider: ProviderKind::LibreSpeed,
+            host: format!("127.0.0.1:{}", fast_addr.port()),
+            ping_url: format!("http://127.0.0.1:{}/empty", fast_addr.port()),
+            down_url: format!("http://127.0.0.1:{}/garbage", fast_addr.port()),
+            up_url: format!("http://127.0.0.1:{}/empty", fast_addr.port()),
+        },
+    ];
+
+    let (winner, ranked) = pick_fastest_server(&catalog, Some("DE"));
+    stop_slow.store(true, Ordering::Relaxed);
+    stop_fast.store(true, Ordering::Relaxed);
+    let _ = h_slow.join();
+    let _ = h_fast.join();
+
+    assert_eq!(winner.id, "mock-fast");
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(ranked[0].0, "mock-fast");
+    assert!(ranked[0].1 < ranked[1].1);
+}
+
+#[test]
+fn test_cli_fastest_and_plan_flags() {
+    use crate::cli::CliArgs;
+    use clap::Parser;
+
+    let args = CliArgs::try_parse_from([
+        "blip", "--cli", "--fastest", "--country", "DE", "--plan", "300/100",
+    ])
+    .unwrap();
+    assert!(args.fastest);
+    assert_eq!(args.country.as_deref(), Some("DE"));
+    assert_eq!(args.plan.as_deref(), Some("300/100"));
+
+    // --fastest conflicts with explicit --server
+    assert!(CliArgs::try_parse_from(["blip", "--cli", "--fastest", "--server", "cloudflare"]).is_err());
 }
 
 

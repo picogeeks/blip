@@ -2,6 +2,29 @@
 
 All notable changes to `blip` — including pre-releases — are documented in this file.
 
+## [v0.11.0] - 2026-12-25
+
+### Added
+- **UDP STUN Packet Loss & Loaded Packet Loss (`--cli --json` & `BLIP SUMMARY`):**
+  - Added pure-Rust **RFC 5389 UDP STUN** packet-loss probing (`stun.cloudflare.com:3478`, zero external dependencies) on Cloudflare endpoints: **200 packets @ 20 ms** normally (`0.5%` precision) and **400 packets @ 15 ms** in `--bufferbloat` (`0.25%` precision) on the real UDP data plane, with automatic fallback (`UDP STUN → OS ICMP → HTTP`).
+  - Added concurrent **loaded UDP packet loss** (`down_loss_pct`, `up_loss_pct`) during Download and Upload phases on Cloudflare (with warmup sync and a `1000 ms` in-flight drain cutoff to avoid false teardown loss under heavy bloat).
+- **Bufferbloat Saturation Guard (`--plan <DOWN[/UP]>` & `config.json`):**
+  - Added `--plan <DOWN[/UP]>` CLI flag and `plan_down_mbps` / `plan_up_mbps` `config.json` keys implementing Waveform's **≥75% saturation check**, `<2.5s` steady-window check, and `>1.40×` late-ramp plateau check (`saturation` JSON object + `Caution` line in `BLIP SUMMARY` when confidence is low).
+  - Surfaced full `med / mean / p95 / max` loaded latency lines in `--bufferbloat` pretty CLI summaries.
+- **Parallel `--fastest` Server Auto-Picker:** Added `--fastest` (compatible with `--country`, conflicts with `--server`) to probe up to 10 candidate servers in parallel (1 warmup + 1 timed request with `Server-Timing` subtraction) and automatically run against the lowest-RTT healthy node.
+- **Industrial Two-Tier Benchmark & Regression Suite ([#47](https://github.com/picogeeks/blip/issues/47)):**
+  - Added **Tier-1 Deterministic Synthetic Ground-Truth Lab** (`scripts/lab_bench.py`) simulating exact bandwidth, sub-millisecond RTT, jitter, and steady/spiky bufferbloat locally with zero ISP noise, wired as an automated PR regression gate in `.github/workflows/benchmark.yml`.
+  - Upgraded **Tier-2 Multi-CLI Field Harness** (`scripts/benchmark.py`) with `cfspeedtest` (Cloudflare edge), `speed-cloudflare-cli`, and `ndt7-client` (M-Lab) support, randomized per-round ordering (`--shuffle`), full delay/bloat/loss metrics, ISP-variance noise detection, `--assert-no-regression` gating, and privacy-scrubbed public ledger publishing (`--publish`).
+- **Versioned Methodology (`M3`) & Public Accuracy Dashboards:**
+  - Added `"methodology_version": "M3"` to `blip --cli --json` output and a permanent **Versioned Methodology Changelog** (`M1` → `M2` → `M3`) in `docs/methodology.md`.
+  - Published a sanitized 3-step progression (`v0.10.2` → `v0.11.0-alpha.1` → `v0.11.0`) in `benchmarks/public/releases.json` with automated GitHub Pages deployment (`docs/benchmarks/index.html`) and a public dashboard on `picogeeks.com/tools/blip/benchmarks`.
+
+### Fixed & Improved
+- **Server-ACK Upload Accuracy (OLS Regression):** Replaced client-side reader delta with Ordinary Least Squares (OLS) linear regression over server-confirmed (`HTTP 200 OK`) chunk arrivals using a smoother staggered chunk ladder (`128 KB`–`16 MB`), cutting synthetic upload error >10× (`6.0%` → `0.45%` avg, fixing `-15.5%` slow-DSL deflation and `up_mb` over-counting).
+- **Unbiased Overlapped Loaded-Latency Probing:** Replaced the single sequential loaded-latency probe thread with a 6-worker fixed-cadence pool (`150 ms` normal / `100 ms` soak) synced to transfer `phase_t0` and dynamic `warmup_ms`, eliminating length-biased under-sampling of bursty bufferbloat spikes.
+- **Native Windows `IcmpSendEcho` & Higher-Resolution Unix ICMP:** Added zero-dependency Win32 `IcmpSendEcho` (`iphlpapi.dll`) FFI for `50`/`100` probes at `50 ms` pacing on Windows (with `ping.exe` fallback for IPv6), upgraded Unix ICMP to `50`/`100` concurrent probes at `0.1s` (`1–2%` precision, automatic `0.2s` fallback), and expanded idle HTTP probing to 16 paced (`>=50 ms`) probes.
+- **Multi-Gigabit Stage A Scaling & Streaming Gateway Probe:** Scaled auto streams to `12–16` (`>=1.5` / `>=3 Gbps`), increased I/O buffers to `1 MB`, scaled Cloudflare download chunks (`50 → 100 → 250 MB`), automatically stretched safety byte ceilings up to `10 GB` on `>=1 Gbps` links unless `--max-bytes` is explicitly set, extended Stage-0 download warmup (`1.6s`), and replaced repeated `ping -c 1` forks in `GatewayProbe` with a single streaming `ping` process per phase.
+
 ## [v0.10.2] - 2026-12-24
 
 - **100 Gbps-ready history columns:** Widened `↓/↑ MB` (`9` chars, auto-scaling `G`/`T` at `>= 10,000 MB`) and `↓ Down` / `↑ Up` (`10` chars compact, `13` chars wide) across both the TUI `HISTORY` table and CLI `--history` so gigabit+ and 100 Gbps runs no longer skew columns.

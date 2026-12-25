@@ -21,9 +21,11 @@ use crate::cli::{
 use crate::config::{load_config, resolve_settings, CliOverrides, THEME_ENV};
 use crate::constants::{set_unicode, size_preset_for_mb};
 use crate::doctor::run_doctor;
+use crate::engine::parse_plan_speeds;
 use crate::export::ExportFormat;
 use crate::servers::{
-    default_servers_cache_path, load_server_catalog_with_custom, resolve_server, ServerSpec,
+    default_servers_cache_path, load_server_catalog_with_custom, pick_fastest_server,
+    resolve_server, ServerSpec,
 };
 use crate::theme::THEME_ORDER;
 use crate::tui::{run_tui, ExplicitPrefs};
@@ -58,11 +60,24 @@ fn main() {
         }
     }
 
+    let (plan_down_mbps, plan_up_mbps) = match args.plan.as_deref() {
+        Some(raw) => match parse_plan_speeds(raw) {
+            Ok((d, u)) => (Some(d), u),
+            Err(err) => {
+                eprintln!("blip: invalid --plan: {err}");
+                std::process::exit(2);
+            }
+        },
+        None => (None, None),
+    };
+
     let overrides = CliOverrides {
         size: args.size,
         duration: args.duration,
         streams: args.streams.map(|v| v as usize),
         max_bytes: args.max_bytes,
+        plan_down_mbps,
+        plan_up_mbps,
         db: args.db.clone(),
         privacy: if args.privacy {
             Some(true)
@@ -198,9 +213,25 @@ fn main() {
         std::process::exit(code);
     }
 
-    let resolve_selected_server = || -> ServerSpec {
+    let resolve_selected_server = || -> (ServerSpec, Option<String>) {
+        if args.fastest {
+            let cache = default_servers_cache_path();
+            let catalog = load_server_catalog_with_custom(&cache, !args.offline, &config.servers);
+            let (winner, ranked) = pick_fastest_server(&catalog, settings.country.as_deref());
+            let note = if let Some((_, rtt)) = ranked.first() {
+                format!(
+                    "Auto-selected fastest server: {} ({:.1} ms across {} reachable nodes)",
+                    winner.name,
+                    rtt,
+                    ranked.len()
+                )
+            } else {
+                format!("Auto-selected server: {} (probes unavailable)", winner.name)
+            };
+            return (winner, Some(note));
+        }
         if settings.server.is_none() && settings.country.is_none() {
-            return ServerSpec::cloudflare();
+            return (ServerSpec::cloudflare(), None);
         }
         let cache = default_servers_cache_path();
         let catalog = load_server_catalog_with_custom(&cache, false, &config.servers);
@@ -209,7 +240,7 @@ fn main() {
             settings.country.as_deref(),
             &catalog,
         ) {
-            Ok(s) => s,
+            Ok(s) => (s, None),
             Err(_) => {
                 let refreshed = load_server_catalog_with_custom(&cache, true, &config.servers);
                 match resolve_server(
@@ -217,7 +248,7 @@ fn main() {
                     settings.country.as_deref(),
                     &refreshed,
                 ) {
-                    Ok(s) => s,
+                    Ok(s) => (s, None),
                     Err(err) => {
                         eprintln!("blip: {err}");
                         std::process::exit(1);
@@ -228,7 +259,7 @@ fn main() {
     };
 
     if args.cli || args.simple || args.csv || args.json || args.format.is_some() || args.bufferbloat {
-        let selected_server = resolve_selected_server();
+        let (selected_server, fastest_note) = resolve_selected_server();
         let format = resolve_cli_format(&args);
         let code = run_cli_test(
             preset_idx,
@@ -236,6 +267,8 @@ fn main() {
             settings.streams,
             settings.max_bytes,
             args.bufferbloat,
+            settings.plan_down_mbps,
+            settings.plan_up_mbps,
             settings.privacy,
             !args.no_save,
             &settings.db,
@@ -245,11 +278,12 @@ fn main() {
             !args.no_update_check,
             &selected_server,
             args.expect_edge.as_deref(),
+            fastest_note.as_deref(),
         );
         std::process::exit(code);
     }
 
-    let selected_server = resolve_selected_server();
+    let (selected_server, _) = resolve_selected_server();
     let env_theme = std::env::var(THEME_ENV)
         .unwrap_or_default()
         .trim()
@@ -260,7 +294,8 @@ fn main() {
         theme: overrides.theme.is_some()
             || THEME_ORDER.contains(&env_theme.as_str())
             || config.theme.is_some(),
-        server: overrides.server.is_some()
+        server: args.fastest
+            || overrides.server.is_some()
             || overrides.country.is_some()
             || config.server.is_some()
             || config.country.is_some(),

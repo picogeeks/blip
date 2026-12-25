@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """
-Cross-tool speedtest benchmark and version-regression harness for `blip`.
+Industrial-grade cross-tool speedtest benchmark, regression gate, and public
+release-ledger harness for `blip`.
 
-Runs `blip` sequentially against installed reference CLIs (`speedtest`,
-`networkQuality`, `fast`, `librespeed-cli`), records version + git + network
-metadata to JSONL, generates a Markdown report, and compares recorded versions.
+Runs `blip` sequentially (with optional randomized round ordering) against
+installed reference CLIs (`speedtest`, `cfspeedtest`, `speed-cloudflare-cli`,
+`ndt7-client`, `librespeed-cli`, `networkQuality`, `fast`), records version +
+methodology + git + network metadata to JSONL, checks for regressions against
+a baseline binary and/or Tier-1 synthetic lab JSON, and exports sanitized public
+release records & dashboards.
 """
 
 from __future__ import annotations
@@ -13,13 +17,14 @@ import argparse
 import json
 import os
 import platform
+import random
 import shlex
 import shutil
 import statistics
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,10 +37,31 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = REPO_ROOT / "benchmarks" / "results.jsonl"
 DEFAULT_LATEST_MD = REPO_ROOT / "benchmarks" / "latest.md"
 DEFAULT_REPORT_HTML = REPO_ROOT / "benchmarks" / "report.html"
+DEFAULT_PUBLIC_JSON = REPO_ROOT / "benchmarks" / "public" / "releases.json"
+DEFAULT_PUBLIC_HTML = REPO_ROOT / "docs" / "benchmarks" / "index.html"
 IS_WINDOWS = platform.system() == "Windows"
 DEFAULT_BLIP_BIN = REPO_ROOT / "target" / "release" / ("blip.exe" if IS_WINDOWS else "blip")
 
-ALL_TOOLS = ["blip", "speedtest", "networkQuality", "fast", "librespeed-cli"]
+ALL_TOOLS = [
+    "blip",
+    "speedtest",
+    "cfspeedtest",
+    "speed-cloudflare-cli",
+    "ndt7-client",
+    "librespeed-cli",
+    "networkQuality",
+    "fast",
+]
+
+REF_PRIORITY = (
+    "speedtest",
+    "cfspeedtest",
+    "speed-cloudflare-cli",
+    "ndt7-client",
+    "networkQuality",
+    "librespeed-cli",
+    "fast",
+)
 
 
 def configure_stdio_utf8() -> None:
@@ -85,8 +111,8 @@ def detect_tool_path(name: str, blip_bin: Path) -> str | None:
         if blip_bin.exists():
             return str(blip_bin)
         return shutil.which("blip.exe" if IS_WINDOWS else "blip")
-    if IS_WINDOWS and name == "fast":
-        return shutil.which("fast.cmd") or shutil.which("fast")
+    if IS_WINDOWS and name in ("fast", "speed-cloudflare-cli"):
+        return shutil.which(f"{name}.cmd") or shutil.which(name)
     return shutil.which(name)
 
 
@@ -113,7 +139,6 @@ def run_cmd(cmd: list[str], timeout: int = 120) -> tuple[int, str, str, float, d
             elapsed = max(time.monotonic() - t0, 0.001)
             cpu_time = float(rusage.ru_utime) + float(rusage.ru_stime)
             max_rss = float(rusage.ru_maxrss)
-            # macOS reports ru_maxrss in bytes; Linux reports KiB
             rss_mb = max_rss / (1024.0 * 1024.0) if platform.system() == "Darwin" else max_rss / 1024.0
             rusage_metrics = {
                 "cpu_time_s": round(cpu_time, 2),
@@ -156,15 +181,19 @@ def parse_blip(stdout: str, blip_args: list[str] | None = None) -> dict[str, Any
         "up_mbps": float(data.get("upload_mbps", 0.0)),
         "ping_ms": data.get("ping_ms"),
         "jitter_ms": data.get("jitter_ms"),
+        "packet_loss_pct": data.get("packet_loss_pct"),
+        "loss_source": data.get("loss_source"),
         "down_latency_ms": data.get("down_latency_ms"),
         "up_latency_ms": data.get("up_latency_ms"),
         "down_bloat_ms": data.get("down_bloat_ms"),
         "up_bloat_ms": data.get("up_bloat_ms"),
+        "p95_bloat_ms": data.get("p95_bloat_ms"),
         "blip_score": data.get("blip_score"),
         "gateway": data.get("gateway"),
         "timings": data.get("timings"),
         "streams": streams,
         "version": data.get("version"),
+        "methodology_version": data.get("methodology_version"),
         "server": profile.get("server"),
         "edge": profile.get("edge"),
         "iface": profile.get("iface"),
@@ -178,7 +207,6 @@ def parse_blip(stdout: str, blip_args: list[str] | None = None) -> dict[str, Any
 
 
 def parse_speedtest(stdout: str) -> dict[str, Any]:
-    # speedtest may emit multiple JSON lines when progress is printed; pick final result
     last_obj = None
     for line in stdout.strip().splitlines():
         line = line.strip()
@@ -211,9 +239,153 @@ def parse_speedtest(stdout: str) -> dict[str, Any]:
         "up_mb": round(float(ul_bytes) / 1_000_000.0, 1) if ul_bytes is not None else None,
         "ping_ms": ping.get("latency"),
         "jitter_ms": ping.get("jitter"),
+        "packet_loss_pct": last_obj.get("packetLoss"),
         "down_latency_ms": round(float(dl_lat), 1) if dl_lat is not None else None,
         "up_latency_ms": round(float(ul_lat), 1) if ul_lat is not None else None,
         "server": server_str,
+    }
+
+
+def parse_cfspeedtest(stdout: str) -> dict[str, Any]:
+    """Parse JSON from `cfspeedtest --output-format json` (handles Rust crate variants)."""
+    data = json.loads(stdout)
+    dl = data.get("download")
+    ul = data.get("upload")
+
+    def extract_mbps(val: Any, fallback_key: str) -> float:
+        if isinstance(val, (int, float)):
+            return round(float(val), 2)
+        if isinstance(val, dict):
+            for k in ("percentile_90_mbps", "median_mbps", "average_mbps", "mbps"):
+                if val.get(k) is not None:
+                    return round(float(val[k]), 2)
+            for k in ("percentile_90_bps", "median_bps", "average_bps", "bps"):
+                if val.get(k) is not None:
+                    return round(float(val[k]) / 1_000_000.0, 2)
+        if data.get(fallback_key) is not None:
+            return round(float(data[fallback_key]), 2)
+        return 0.0
+
+    lat_obj = data.get("latency")
+    if isinstance(lat_obj, dict):
+        ping_ms = lat_obj.get("latency_ms") or lat_obj.get("median_ms") or lat_obj.get("avg_ms")
+        jitter_ms = lat_obj.get("jitter_ms")
+    else:
+        ping_ms = lat_obj if isinstance(lat_obj, (int, float)) else data.get("latency_ms")
+        jitter_ms = data.get("jitter") or data.get("jitter_ms")
+
+    srv = data.get("server")
+    if isinstance(srv, dict):
+        srv_str = f"Cloudflare {srv.get('iata', '')} ({srv.get('city', '')})".strip()
+    else:
+        srv_str = str(srv) if srv else "speed.cloudflare.com"
+
+    return {
+        "down_mbps": extract_mbps(dl, "download_mbps"),
+        "up_mbps": extract_mbps(ul, "upload_mbps"),
+        "down_mb": None,
+        "up_mb": None,
+        "ping_ms": round(float(ping_ms), 2) if ping_ms is not None else None,
+        "jitter_ms": round(float(jitter_ms), 2) if jitter_ms is not None else None,
+        "server": srv_str,
+    }
+
+
+def parse_speed_cloudflare_cli(stdout: str) -> dict[str, Any]:
+    """Parse JSON from Node `speed-cloudflare-cli --json`."""
+    data = json.loads(stdout)
+    dl = data.get("download") or data.get("downloadSpeed") or 0.0
+    ul = data.get("upload") or data.get("uploadSpeed") or 0.0
+    # Some versions emit bps, others Mbps
+    if isinstance(dl, (int, float)) and dl > 100_000:
+        dl = dl / 1_000_000.0
+    if isinstance(ul, (int, float)) and ul > 100_000:
+        ul = ul / 1_000_000.0
+    return {
+        "down_mbps": round(float(dl), 2),
+        "up_mbps": round(float(ul), 2),
+        "down_mb": None,
+        "up_mb": None,
+        "ping_ms": data.get("latency") or data.get("ping"),
+        "jitter_ms": data.get("jitter"),
+        "server": data.get("serverLocation") or "speed.cloudflare.com",
+    }
+
+
+def parse_ndt7(stdout: str) -> dict[str, Any]:
+    """Parse NDJSON or summary JSON emitted by `ndt7-client -format json`."""
+    dl_mbps: float | None = None
+    ul_mbps: float | None = None
+    dl_bytes: float | None = None
+    ul_bytes: float | None = None
+    min_rtt_ms: float | None = None
+    loss_pct: float | None = None
+    server_fqdn = "M-Lab ndt7"
+
+    for line in stdout.strip().splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        # Final summary object shape (ndt7-client-go emits summary JSON on stdout)
+        if "Download" in obj or "Upload" in obj:
+            srv = obj.get("ServerFQDN") or obj.get("server_fqdn")
+            if srv:
+                server_fqdn = f"M-Lab ({srv})"
+            dl = obj.get("Download") or {}
+            ul = obj.get("Upload") or {}
+            if dl.get("Throughput", {}).get("Value") is not None:
+                dl_mbps = round(float(dl["Throughput"]["Value"]), 2)
+            if ul.get("Throughput", {}).get("Value") is not None:
+                ul_mbps = round(float(ul["Throughput"]["Value"]), 2)
+            if dl.get("Latency", {}).get("Value") is not None:
+                min_rtt_ms = round(float(dl["Latency"]["Value"]), 2)
+            if dl.get("Retransmission", {}).get("Value") is not None:
+                loss_pct = round(float(dl["Retransmission"]["Value"]), 2)
+            continue
+
+        # Event envelope shape: {"Key": "...", "Value": {...}}
+        key = (obj.get("Key") or "").lower()
+        val = obj.get("Value") or {}
+        if key == "connected" and isinstance(val, dict):
+            if val.get("Server"):
+                server_fqdn = f"M-Lab ({val['Server']})"
+        elif key == "measurement" and isinstance(val, dict):
+            test = (val.get("Test") or "").lower()
+            app = val.get("AppInfo") or {}
+            tcp = val.get("TCPInfo") or {}
+            elapsed_us = float(app.get("ElapsedTime") or 0.0)
+            num_bytes = float(app.get("NumBytes") or 0.0)
+            if elapsed_us > 0 and num_bytes > 0:
+                mbps = round((num_bytes * 8.0) / elapsed_us, 2)
+                if test == "download":
+                    dl_mbps = mbps
+                    dl_bytes = num_bytes
+                elif test == "upload":
+                    ul_mbps = mbps
+                    ul_bytes = num_bytes
+            rtt_us = tcp.get("MinRTT")
+            if rtt_us is not None and float(rtt_us) > 0:
+                cand = float(rtt_us) / 1000.0
+                min_rtt_ms = round(cand if min_rtt_ms is None else min(min_rtt_ms, cand), 2)
+            segs_out = float(tcp.get("SegsOut") or 0.0)
+            retrans = float(tcp.get("TotalRetrans") or tcp.get("BytesRetrans") or 0.0)
+            if segs_out > 0 and tcp.get("TotalRetrans") is not None:
+                loss_pct = round((retrans / segs_out) * 100.0, 2)
+
+    return {
+        "down_mbps": dl_mbps or 0.0,
+        "up_mbps": ul_mbps or 0.0,
+        "down_mb": round(dl_bytes / 1_000_000.0, 1) if dl_bytes is not None else None,
+        "up_mb": round(ul_bytes / 1_000_000.0, 1) if ul_bytes is not None else None,
+        "ping_ms": min_rtt_ms,
+        "jitter_ms": None,
+        "packet_loss_pct": loss_pct,
+        "server": server_fqdn,
     }
 
 
@@ -255,6 +427,7 @@ def parse_fast(stdout: str) -> dict[str, Any]:
         "up_mb": round(float(ul_mb), 1) if ul_mb is not None else None,
         "ping_ms": data.get("latency"),
         "jitter_ms": None,
+        "down_latency_ms": data.get("bufferBloat"),
         "server": "Netflix Fast (OCA)",
     }
 
@@ -284,14 +457,23 @@ def run_single_tool(
     timeout: int,
 ) -> dict[str, Any]:
     if tool == "blip":
-        cmd = [exe, "--cli", "--no-save", "--json", *blip_args]
+        cmd = [exe, "--cli", "--no-save", "--no-update-check", "--json", *blip_args]
         parser = lambda s: parse_blip(s, blip_args)
     elif tool == "baseline":
-        cmd = [exe, "--cli", "--no-save", "--json"]
+        cmd = [exe, "--cli", "--no-save", "--no-update-check", "--json"]
         parser = lambda s: parse_blip(s, None)
     elif tool == "speedtest":
         cmd = [exe, "--format=json", "--accept-license", "--accept-gdpr"]
         parser = parse_speedtest
+    elif tool == "cfspeedtest":
+        cmd = [exe, "--output-format", "json"]
+        parser = parse_cfspeedtest
+    elif tool == "speed-cloudflare-cli":
+        cmd = [exe, "--json"]
+        parser = parse_speed_cloudflare_cli
+    elif tool == "ndt7-client":
+        cmd = [exe, "-format", "json"]
+        parser = parse_ndt7
     elif tool == "networkQuality":
         cmd = [exe, "-s", "-c"]
         parser = parse_network_quality
@@ -320,8 +502,22 @@ def median_or_none(vals: list[float | None]) -> float | None:
     return round(statistics.median(clean), 2) if clean else None
 
 
+def spread_pct_or_none(vals: list[float | None]) -> float | None:
+    clean = [float(v) for v in vals if v is not None]
+    if len(clean) < 2:
+        return None
+    med = statistics.median(clean)
+    if med <= 0:
+        return None
+    return round(((max(clean) - min(clean)) / med) * 100.0, 1)
+
+
 def fmt_val(v: float | None, suffix: str = "") -> str:
     return f"{v:.2f}{suffix}" if v is not None else "--"
+
+
+def fmt_val1(v: float | None, suffix: str = "") -> str:
+    return f"{v:.1f}{suffix}" if v is not None else "--"
 
 
 def pct_delta(val: float | None, ref: float | None) -> str:
@@ -330,6 +526,12 @@ def pct_delta(val: float | None, ref: float | None) -> str:
     d = ((val - ref) / ref) * 100.0
     sign = "+" if d >= 0 else ""
     return f"{sign}{d:.1f}%"
+
+
+def pct_delta_num(val: float | None, ref: float | None) -> float | None:
+    if val is None or ref is None or ref <= 0:
+        return None
+    return round(((val - ref) / ref) * 100.0, 2)
 
 
 def render_box_table(headers: list[str], rows: list[list[str]], right_align: set[int] | None = None) -> str:
@@ -372,28 +574,46 @@ def compute_total_data_mb(tool_runs: dict[str, list[dict[str, Any]]]) -> tuple[f
 def build_summary_table(
     tool_runs: dict[str, list[dict[str, Any]]],
     ref_tool: str | None,
-) -> tuple[list[dict[str, Any]], str, str]:
+) -> tuple[list[dict[str, Any]], str, str, dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     ref_dl = None
     ref_ul = None
+    ref_spread_dl = None
+    ref_spread_ul = None
     if ref_tool and ref_tool in tool_runs and tool_runs[ref_tool]:
         ref_dl = median_or_none([r.get("down_mbps") for r in tool_runs[ref_tool]])
         ref_ul = median_or_none([r.get("up_mbps") for r in tool_runs[ref_tool]])
+        ref_spread_dl = spread_pct_or_none([r.get("down_mbps") for r in tool_runs[ref_tool]])
+        ref_spread_ul = spread_pct_or_none([r.get("up_mbps") for r in tool_runs[ref_tool]])
+
+    max_ref_spread = max((s for s in (ref_spread_dl, ref_spread_ul) if s is not None), default=None)
+    noise_info = {
+        "ref_tool": ref_tool,
+        "ref_spread_down_pct": ref_spread_dl,
+        "ref_spread_up_pct": ref_spread_ul,
+        "isp_noisy": max_ref_spread is not None and max_ref_spread > 20.0,
+    }
 
     for tool, runs in tool_runs.items():
         if not runs:
             continue
         dl = median_or_none([r.get("down_mbps") for r in runs])
         ul = median_or_none([r.get("up_mbps") for r in runs])
+        dl_spread = spread_pct_or_none([r.get("down_mbps") for r in runs])
+        ul_spread = spread_pct_or_none([r.get("up_mbps") for r in runs])
         dl_mb = median_or_none([r.get("down_mb") for r in runs])
         ul_mb = median_or_none([r.get("up_mb") for r in runs])
         ping = median_or_none([r.get("ping_ms") for r in runs])
+        jitter = median_or_none([r.get("jitter_ms") for r in runs])
+        loss = median_or_none([r.get("packet_loss_pct") for r in runs])
         elapsed = median_or_none([r.get("elapsed_s") for r in runs])
         cpu_time_s = median_or_none([r.get("cpu_time_s") for r in runs])
         cpu_pct = median_or_none([r.get("cpu_pct") for r in runs])
         peak_rss_mb = median_or_none([r.get("peak_rss_mb") for r in runs])
         down_latency_ms = median_or_none([r.get("down_latency_ms") for r in runs])
         up_latency_ms = median_or_none([r.get("up_latency_ms") for r in runs])
+        down_bloat_ms = median_or_none([r.get("down_bloat_ms") for r in runs])
+        up_bloat_ms = median_or_none([r.get("up_bloat_ms") for r in runs])
         blip_score = next((r.get("blip_score") for r in reversed(runs) if r.get("blip_score")), None)
         streams = next((r.get("streams") for r in reversed(runs) if r.get("streams")), None)
         rows.append(
@@ -401,12 +621,18 @@ def build_summary_table(
                 "tool": tool,
                 "samples": len(runs),
                 "down_mbps": dl,
+                "down_spread_pct": dl_spread,
                 "up_mbps": ul,
+                "up_spread_pct": ul_spread,
                 "down_mb": dl_mb,
                 "up_mb": ul_mb,
                 "ping_ms": ping,
+                "jitter_ms": jitter,
+                "packet_loss_pct": loss,
                 "down_latency_ms": down_latency_ms,
                 "up_latency_ms": up_latency_ms,
+                "down_bloat_ms": down_bloat_ms,
+                "up_bloat_ms": up_bloat_ms,
                 "blip_score": blip_score,
                 "elapsed_s": elapsed,
                 "cpu_time_s": cpu_time_s,
@@ -420,18 +646,22 @@ def build_summary_table(
         )
 
     lines = [
-        "| Tool | Runs | Streams | Down (Mbps) | Δ Down | Down MB | Up (Mbps) | Δ Up | Up MB | Ping (ms) | Time (s) | CPU % | Peak RAM (MB) | Server |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+        "| Tool | Runs | Streams | Down (Mbps) | Δ Down | Up (Mbps) | Δ Up | Ping / Jit (ms) | Loaded ↓/↑ (ms) | Loss % | Score | Time (s) | CPU % | RAM (MB) | Server |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ]
     term_rows: list[list[str]] = []
+    qual_rows: list[list[str]] = []
     res_rows: list[list[str]] = []
     for r in rows:
         streams_str = r["streams"] or "--"
+        pj_str = f"{fmt_val1(r['ping_ms'])} / {fmt_val1(r['jitter_ms'])}"
+        ld_str = f"{fmt_val1(r['down_latency_ms'])} / {fmt_val1(r['up_latency_ms'])}"
+        loss_str = fmt_val1(r["packet_loss_pct"], "%") if r["packet_loss_pct"] is not None else "--"
+        score_str = r["blip_score"] or "--"
         lines.append(
             f"| `{r['tool']}` | {r['samples']} | {streams_str} | {fmt_val(r['down_mbps'])} | {r['down_delta']} | "
-            f"{fmt_val(r['down_mb'])} | {fmt_val(r['up_mbps'])} | {r['up_delta']} | "
-            f"{fmt_val(r['up_mb'])} | {fmt_val(r['ping_ms'])} | {fmt_val(r['elapsed_s'])} | "
-            f"{fmt_val(r['cpu_pct'], '%')} | {fmt_val(r['peak_rss_mb'])} | {r['server']} |"
+            f"{fmt_val(r['up_mbps'])} | {r['up_delta']} | {pj_str} | {ld_str} | {loss_str} | {score_str} | "
+            f"{fmt_val(r['elapsed_s'])} | {fmt_val1(r['cpu_pct'], '%')} | {fmt_val1(r['peak_rss_mb'])} | {r['server']} |"
         )
         term_rows.append(
             [
@@ -439,37 +669,241 @@ def build_summary_table(
                 str(r["samples"]),
                 fmt_val(r["down_mbps"]),
                 r["down_delta"],
-                fmt_val(r["down_mb"]),
+                fmt_val1(r["down_spread_pct"], "%") if r["down_spread_pct"] is not None else "--",
                 fmt_val(r["up_mbps"]),
                 r["up_delta"],
-                fmt_val(r["up_mb"]),
-                fmt_val(r["ping_ms"]),
-                fmt_val(r["elapsed_s"]),
-                r["server"][:32],
+                fmt_val1(r["up_spread_pct"], "%") if r["up_spread_pct"] is not None else "--",
+                fmt_val1(r["ping_ms"]),
+                r["server"][:28],
+            ]
+        )
+        qual_rows.append(
+            [
+                r["tool"],
+                fmt_val1(r["ping_ms"], " ms"),
+                fmt_val1(r["jitter_ms"], " ms"),
+                loss_str,
+                ld_str,
+                score_str,
             ]
         )
         res_rows.append(
             [
                 r["tool"],
                 streams_str,
-                fmt_val(r["cpu_pct"], "%"),
+                fmt_val1(r["cpu_pct"], "%"),
                 fmt_val(r["cpu_time_s"], "s"),
-                fmt_val(r["peak_rss_mb"], " MB"),
+                fmt_val1(r["peak_rss_mb"], " MB"),
                 fmt_val(r["elapsed_s"], "s"),
+                f"{fmt_val1(r['down_mb'])}/{fmt_val1(r['up_mb'])} MB",
             ]
         )
     speed_table = render_box_table(
-        ["Tool", "Runs", "Down Mbps", "Δ Down", "Down MB", "Up Mbps", "Δ Up", "Up MB", "Ping ms", "Time s", "Server"],
+        ["Tool", "Runs", "Down Mbps", "Δ Down", "Spread ↓", "Up Mbps", "Δ Up", "Spread ↑", "Ping ms", "Server"],
         term_rows,
-        right_align={1, 2, 3, 4, 5, 6, 7, 8, 9},
+        right_align={1, 2, 3, 4, 5, 6, 7, 8},
+    )
+    qual_table = render_box_table(
+        ["Tool", "Idle Ping", "Jitter", "Loss", "Loaded ↓/↑ (ms)", "Score"],
+        qual_rows,
+        right_align={1, 2, 3, 4},
     )
     res_table = render_box_table(
-        ["Tool", "Streams", "Avg CPU", "CPU Time", "Peak RAM", "Wall Time"],
+        ["Tool", "Streams", "Avg CPU", "CPU Time", "Peak RAM", "Wall Time", "Data ↓/↑"],
         res_rows,
-        right_align={2, 3, 4, 5},
+        right_align={2, 3, 4, 5, 6},
     )
-    term_table = speed_table + "\n\nSystem Load & Concurrency:\n" + res_table
-    return rows, "\n".join(lines), term_table
+    term_table = (
+        speed_table
+        + "\n\nLatency, Loss & Bufferbloat:\n"
+        + qual_table
+        + "\n\nSystem Load & Concurrency:\n"
+        + res_table
+    )
+    return rows, "\n".join(lines), term_table, noise_info
+
+
+def evaluate_regression_gate(
+    summary_rows: list[dict[str, Any]],
+    ref_tool: str | None,
+    lab_report: dict[str, Any] | None,
+    max_regression_pct: float = 8.0,
+) -> dict[str, Any]:
+    """Check blip against baseline binary (if present) and Tier-1 lab assertions."""
+    by_tool = {r["tool"]: r for r in summary_rows}
+    blip = by_tool.get("blip")
+    base = by_tool.get("baseline")
+    ref = by_tool.get(ref_tool) if ref_tool else None
+
+    checks: list[dict[str, Any]] = []
+    if lab_report is not None:
+        checks.append(
+            {
+                "name": "Tier-1 Synthetic Lab Ground Truth",
+                "detail": f"{lab_report.get('passed', 0)}/{lab_report.get('total', 0)} profiles passed",
+                "pass": bool(lab_report.get("all_passed")),
+            }
+        )
+
+    if blip and base:
+        if ref and ref.get("down_mbps"):
+            # Accuracy regression vs reference: |blip - ref| must not worsen by > max_regression_pct
+            b_err = abs(pct_delta_num(blip.get("down_mbps"), ref.get("down_mbps")) or 0.0)
+            o_err = abs(pct_delta_num(base.get("down_mbps"), ref.get("down_mbps")) or 0.0)
+            checks.append(
+                {
+                    "name": "Download Accuracy vs Reference",
+                    "detail": f"new |Δ|={b_err:.1f}% vs baseline |Δ|={o_err:.1f}%",
+                    "pass": b_err <= max(o_err + max_regression_pct, 10.0),
+                }
+            )
+            b_uerr = abs(pct_delta_num(blip.get("up_mbps"), ref.get("up_mbps")) or 0.0)
+            o_uerr = abs(pct_delta_num(base.get("up_mbps"), ref.get("up_mbps")) or 0.0)
+            checks.append(
+                {
+                    "name": "Upload Accuracy vs Reference",
+                    "detail": f"new |Δ|={b_uerr:.1f}% vs baseline |Δ|={o_uerr:.1f}%",
+                    "pass": b_uerr <= max(o_uerr + max_regression_pct, 12.0),
+                }
+            )
+        else:
+            dl_chg = pct_delta_num(blip.get("down_mbps"), base.get("down_mbps")) or 0.0
+            ul_chg = pct_delta_num(blip.get("up_mbps"), base.get("up_mbps")) or 0.0
+            checks.append(
+                {
+                    "name": "Download vs Baseline",
+                    "detail": f"{dl_chg:+.1f}%",
+                    "pass": dl_chg >= -max_regression_pct,
+                }
+            )
+            checks.append(
+                {
+                    "name": "Upload vs Baseline",
+                    "detail": f"{ul_chg:+.1f}%",
+                    "pass": ul_chg >= -max_regression_pct,
+                }
+            )
+        if blip.get("peak_rss_mb") and base.get("peak_rss_mb"):
+            ram_chg = pct_delta_num(blip["peak_rss_mb"], base["peak_rss_mb"]) or 0.0
+            checks.append(
+                {
+                    "name": "Peak Memory Overhead",
+                    "detail": f"{blip['peak_rss_mb']:.1f} MB vs {base['peak_rss_mb']:.1f} MB ({ram_chg:+.1f}%)",
+                    "pass": ram_chg <= 35.0,
+                }
+            )
+
+    return {
+        "passed": all(c["pass"] for c in checks) if checks else True,
+        "checks": checks,
+    }
+
+
+def sanitize_public_entry(
+    record: dict[str, Any],
+    env_label: str,
+    remarks: str,
+    methodology_version: str,
+    lab_report: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Strip personal ISP/location/IP/VPN identifiers so the ledger is safe to publish."""
+    conn = record.get("connection") or {}
+    raw_iface = conn.get("iface") or record.get("iface") or "Unknown"
+    media = raw_iface.split("(", 1)[0].strip() if "(" in raw_iface else raw_iface
+
+    sanitized_summary: list[dict[str, Any]] = []
+    for row in record.get("summary", []):
+        srv = row.get("server") or ""
+        # Keep generic provider name, drop local ISP/town names for home runs
+        if row["tool"] == "speedtest" and "(" in srv:
+            srv = "Ookla Nearest Server"
+        elif row["tool"] == "librespeed-cli":
+            srv = "LibreSpeed Public Node"
+        sanitized_summary.append(
+            {
+                "tool": row["tool"],
+                "samples": row["samples"],
+                "streams": row.get("streams"),
+                "down_mbps": row.get("down_mbps"),
+                "down_delta": row.get("down_delta"),
+                "down_spread_pct": row.get("down_spread_pct"),
+                "up_mbps": row.get("up_mbps"),
+                "up_delta": row.get("up_delta"),
+                "up_spread_pct": row.get("up_spread_pct"),
+                "ping_ms": row.get("ping_ms"),
+                "jitter_ms": row.get("jitter_ms"),
+                "packet_loss_pct": row.get("packet_loss_pct"),
+                "down_latency_ms": row.get("down_latency_ms"),
+                "up_latency_ms": row.get("up_latency_ms"),
+                "down_bloat_ms": row.get("down_bloat_ms"),
+                "up_bloat_ms": row.get("up_bloat_ms"),
+                "blip_score": row.get("blip_score"),
+                "elapsed_s": row.get("elapsed_s"),
+                "cpu_pct": row.get("cpu_pct"),
+                "peak_rss_mb": row.get("peak_rss_mb"),
+                "server": srv,
+            }
+        )
+
+    lab_summary = None
+    if lab_report:
+        lab_summary = {
+            "passed": lab_report.get("passed"),
+            "total": lab_report.get("total"),
+            "all_passed": lab_report.get("all_passed"),
+            "profiles": [
+                {
+                    "profile": r["profile"],
+                    "description": r["description"],
+                    "expected": r["expected"],
+                    "measured": r["measured"],
+                    "errors": r["errors"],
+                    "pass": r["pass"],
+                }
+                for r in lab_report.get("results", [])
+            ],
+        }
+
+    return {
+        "id": f"v{record.get('blip_version', 'unknown')}-{record.get('git_sha', 'unknown')}-{env_label.lower().replace(' ', '-')}",
+        "date": (record.get("timestamp") or "")[:10],
+        "timestamp": record.get("timestamp"),
+        "blip_version": record.get("blip_version"),
+        "methodology_version": methodology_version,
+        "git_sha": record.get("git_sha"),
+        "os": record.get("os"),
+        "env_label": env_label,
+        "media_type": media,
+        "rounds": record.get("rounds"),
+        "shuffled": record.get("shuffled", False),
+        "ref_tool": record.get("ref_tool"),
+        "noise": record.get("noise"),
+        "remarks": remarks,
+        "regression_gate": record.get("regression_gate"),
+        "lab": lab_summary,
+        "field_summary": sanitized_summary,
+    }
+
+
+def upsert_public_ledger(public_path: Path, entry: dict[str, Any]) -> list[dict[str, Any]]:
+    ledger: dict[str, Any] = {"schema_version": 1, "updated_at": datetime.now().astimezone().isoformat(), "releases": []}
+    if public_path.exists():
+        try:
+            loaded = json.loads(public_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("releases"), list):
+                ledger = loaded
+        except json.JSONDecodeError:
+            pass
+    releases: list[dict[str, Any]] = ledger["releases"]
+    idx = next((i for i, r in enumerate(releases) if r.get("id") == entry["id"]), None)
+    if idx is not None:
+        releases[idx] = entry
+    else:
+        releases.append(entry)
+    ledger["updated_at"] = datetime.now().astimezone().isoformat()
+    public_path.parent.mkdir(parents=True, exist_ok=True)
+    public_path.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+    return releases
 
 
 def compare_versions(jsonl_path: Path) -> int:
@@ -497,7 +931,7 @@ def compare_versions(jsonl_path: Path) -> int:
                 bucket["blip_dl"].append(summary["blip"]["down_mbps"])
             if summary["blip"].get("up_mbps") is not None:
                 bucket["blip_ul"].append(summary["blip"]["up_mbps"])
-        ref = summary.get("speedtest") or summary.get("networkQuality")
+        ref = next((summary[t] for t in REF_PRIORITY if t in summary), None)
         if ref:
             if ref.get("down_mbps") is not None:
                 bucket["ref_dl"].append(ref["down_mbps"])
@@ -553,7 +987,7 @@ def generate_html_report(jsonl_path: Path, html_path: Path = DEFAULT_REPORT_HTML
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>blip Benchmark Dashboard</title>
+<title>blip Local Benchmark Dashboard</title>
 <style>
   :root {{
     --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3;
@@ -561,11 +995,12 @@ def generate_html_report(jsonl_path: Path, html_path: Path = DEFAULT_REPORT_HTML
   }}
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; padding: 24px; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
-  .wrap {{ max-width: 1120px; margin: 0 auto; }}
+  .wrap {{ max-width: 1180px; margin: 0 auto; }}
   header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; }}
   h1 {{ margin: 0; font-size: 20px; }}
   .filters {{ display: flex; gap: 10px; flex-wrap: wrap; }}
   select {{ background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }}
+  .banner {{ background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.4); color: var(--warn); padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; display: none; }}
   .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 20px; }}
   .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }}
   .lbl {{ color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }}
@@ -594,7 +1029,7 @@ def generate_html_report(jsonl_path: Path, html_path: Path = DEFAULT_REPORT_HTML
 <div class="wrap">
   <header>
     <div>
-      <h1>blip Benchmark Dashboard</h1>
+      <h1>blip Local Benchmark Dashboard</h1>
       <div class="sub" id="meta">Loading...</div>
     </div>
     <div class="filters">
@@ -602,18 +1037,19 @@ def generate_html_report(jsonl_path: Path, html_path: Path = DEFAULT_REPORT_HTML
       <select id="tagFilter"><option value="">All Tags</option></select>
     </div>
   </header>
+  <div class="banner" id="noiseBanner"></div>
   <div class="kpis" id="kpis"></div>
   <div class="grid">
     <div class="card"><div class="lbl">Download (Mbps)</div><div id="dlBars"></div></div>
     <div class="card"><div class="lbl">Upload (Mbps)</div><div id="ulBars"></div></div>
   </div>
-  <div class="card" style="margin-bottom:20px">
-    <div class="lbl" style="margin-bottom:8px">Selected Session Breakdown (Speed + System Load)</div>
-    <table><thead><tr><th>Tool</th><th>Streams</th><th>Down (Mbps / MB)</th><th>Up (Mbps / MB)</th><th>Ping (ms)</th><th>Time (s)</th><th>CPU %</th><th>Peak RAM (MB)</th><th>Server</th></tr></thead><tbody id="detailBody"></tbody></table>
+  <div class="card" style="margin-bottom:20px;overflow-x:auto">
+    <div class="lbl" style="margin-bottom:8px">Selected Session Breakdown (Speed, Delay &amp; System Load)</div>
+    <table><thead><tr><th>Tool</th><th>Streams</th><th>Down (Mbps)</th><th>Up (Mbps)</th><th>Ping / Jit</th><th>Loaded ↓/↑</th><th>Loss</th><th>Score</th><th>CPU %</th><th>RAM (MB)</th><th>Server</th></tr></thead><tbody id="detailBody"></tbody></table>
   </div>
-  <div class="card">
+  <div class="card" style="overflow-x:auto">
     <div class="lbl" style="margin-bottom:8px">Recorded Sessions (click a row to inspect)</div>
-    <table><thead><tr><th>Time</th><th>blip Version</th><th>Connection</th><th>Tag</th><th>blip ↓</th><th>blip ↑</th><th>Ref ↓</th><th>Ref ↑</th></tr></thead><tbody id="histBody"></tbody></table>
+    <table><thead><tr><th>Time</th><th>blip Version</th><th>Connection</th><th>Tag</th><th>blip ↓</th><th>blip ↑</th><th>Ref ↓</th><th>Ref ↑</th><th>Notes</th></tr></thead><tbody id="histBody"></tbody></table>
   </div>
 </div>
 <script>
@@ -626,11 +1062,7 @@ function fmtTs(iso, withSec=false) {{
   if (!iso) return '--';
   const d = new Date(iso);
   if (isNaN(d)) return iso;
-  const opts = {{
-    day: '2-digit', month: 'short', year: 'numeric',
-    hour: '2-digit', minute: '2-digit', hour12: false,
-    timeZoneName: 'short',
-  }};
+  const opts = {{ day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short' }};
   if (withSec) opts.second = '2-digit';
   return new Intl.DateTimeFormat(undefined, opts).format(d);
 }}
@@ -648,11 +1080,10 @@ function badgeClass(delta) {{
   return n <= 10 ? 'ok' : (n <= 25 ? 'mid' : 'bad');
 }}
 function fmt(v, s='') {{ return v == null ? '--' : `${{Number(v).toFixed(2)}}${{s}}`; }}
+function fmt1(v, s='') {{ return v == null ? '--' : `${{Number(v).toFixed(1)}}${{s}}`; }}
 
-const conns = [...new Set(RECORDS.map(connLabel))];
-conns.forEach(c => connSel.add(new Option(c, c)));
-const tags = [...new Set(RECORDS.map(r => r.tag).filter(Boolean))];
-tags.forEach(t => tagSel.add(new Option(t, t)));
+[...new Set(RECORDS.map(connLabel))].forEach(c => connSel.add(new Option(c, c)));
+[...new Set(RECORDS.map(r => r.tag).filter(Boolean))].forEach(t => tagSel.add(new Option(t, t)));
 
 function filtered() {{
   return RECORDS.map((r, i) => ({{r, i}})).filter(({{r}}) =>
@@ -663,25 +1094,29 @@ function filtered() {{
 
 function render() {{
   const list = filtered();
-  if (!list.length) {{
-    document.getElementById('meta').textContent = 'No matching benchmark sessions.';
-    return;
-  }}
+  if (!list.length) {{ document.getElementById('meta').textContent = 'No matching benchmark sessions.'; return; }}
   if (!list.some(x => x.i === selectedIdx)) selectedIdx = list[list.length - 1].i;
   const rec = RECORDS[selectedIdx];
   const byTool = Object.fromEntries((rec.summary || []).map(x => [x.tool, x]));
   const b = byTool.blip || {{}};
-  const ref = byTool[rec.ref_tool] || byTool.speedtest || byTool.networkQuality || {{}};
-
+  const ref = byTool[rec.ref_tool] || byTool.speedtest || byTool.cfspeedtest || byTool.networkQuality || {{}};
   const c = rec.connection || {{}};
   document.getElementById('meta').textContent =
-    `${{fmtTs(rec.timestamp, true)}} · v${{rec.blip_version}} (${{rec.branch || ''}} @ ${{rec.git_sha || ''}}) · ISP: ${{c.isp || 'Unknown ISP'}} · ${{c.location || '--'}} · ${{c.iface || rec.iface || '--'}}${{(c.vpn || rec.vpn) ? ' + ' + (c.vpn || rec.vpn) : ''}} · Edge: ${{c.edge || rec.edge || '--'}}`;
+    `${{fmtTs(rec.timestamp, true)}} · v${{rec.blip_version}} (${{rec.branch || ''}} @ ${{rec.git_sha || ''}}) · ISP: ${{c.isp || 'Unknown ISP'}} · ${{c.iface || rec.iface || '--'}} · Edge: ${{c.edge || rec.edge || '--'}}`;
+
+  const banner = document.getElementById('noiseBanner');
+  if (rec.noise && rec.noise.isp_noisy) {{
+    banner.style.display = 'block';
+    banner.textContent = `⚠ High ISP variance detected during this session (reference ${{rec.noise.ref_tool}} spread: ↓${{rec.noise.ref_spread_down_pct ?? '--'}}% / ↑${{rec.noise.ref_spread_up_pct ?? '--'}}%). Treat small deltas with caution.`;
+  }} else {{
+    banner.style.display = 'none';
+  }}
 
   document.getElementById('kpis').innerHTML = `
-    <div class="card"><div class="lbl">blip Download</div><div class="val" style="color:var(--down)">${{fmt(b.down_mbps,' Mbps')}}</div><div class="sub">vs ${{rec.ref_tool||'ref'}}: <span class="badge ${{badgeClass(b.down_delta)}}">${{b.down_delta||'--'}}</span> (${{b.down_mb ?? '--'}} MB)</div></div>
-    <div class="card"><div class="lbl">blip Upload</div><div class="val" style="color:var(--up)">${{fmt(b.up_mbps,' Mbps')}}</div><div class="sub">vs ${{rec.ref_tool||'ref'}}: <span class="badge ${{badgeClass(b.up_delta)}}">${{b.up_delta||'--'}}</span> (${{b.up_mb ?? '--'}} MB)</div></div>
-    <div class="card"><div class="lbl">Reference (${{rec.ref_tool||'none'}})</div><div class="val" style="color:var(--accent)">${{fmt(ref.down_mbps)}} / ${{fmt(ref.up_mbps)}}</div><div class="sub">Down / Up Mbps · Ping ${{fmt(ref.ping_ms,' ms')}}</div></div>
-    <div class="card"><div class="lbl">Sessions &amp; Data</div><div class="val">${{list.length}}</div><div class="sub">Rounds: ${{rec.rounds}} · Total used: ${{rec.total_mb != null ? rec.total_mb + ' MB' : '--'}} (${{rec.total_down_mb ?? '--'}}↓ / ${{rec.total_up_mb ?? '--'}}↑)</div></div>
+    <div class="card"><div class="lbl">blip Download</div><div class="val" style="color:var(--down)">${{fmt(b.down_mbps,' Mbps')}}</div><div class="sub">vs ${{rec.ref_tool||'ref'}}: <span class="badge ${{badgeClass(b.down_delta)}}">${{b.down_delta||'--'}}</span></div></div>
+    <div class="card"><div class="lbl">blip Upload</div><div class="val" style="color:var(--up)">${{fmt(b.up_mbps,' Mbps')}}</div><div class="sub">vs ${{rec.ref_tool||'ref'}}: <span class="badge ${{badgeClass(b.up_delta)}}">${{b.up_delta||'--'}}</span></div></div>
+    <div class="card"><div class="lbl">Latency &amp; Bloat</div><div class="val" style="color:var(--warn)">${{fmt1(b.ping_ms,' ms')}}</div><div class="sub">Loaded ↓${{fmt1(b.down_latency_ms)}} / ↑${{fmt1(b.up_latency_ms)}} ms · Score: <b>${{b.blip_score || '--'}}</b></div></div>
+    <div class="card"><div class="lbl">Efficiency</div><div class="val" style="color:var(--accent)">${{fmt1(b.peak_rss_mb,' MB')}}</div><div class="sub">CPU ${{fmt1(b.cpu_pct,'%')}} · Rounds: ${{rec.rounds}} · ${{rec.shuffled ? 'Shuffled' : 'Fixed order'}}</div></div>
   `;
 
   const maxDl = Math.max(...(rec.summary||[]).map(x => x.down_mbps || 0), 1);
@@ -693,26 +1128,17 @@ function render() {{
     <div class="bar-row"><div class="bar-head"><span>${{x.tool}}</span><span>${{fmt(x.up_mbps,' Mbps')}}</span></div>
     <div class="track"><div class="fill-up" style="width:${{((x.up_mbps||0)/maxUl*100).toFixed(1)}}%"></div></div></div>`).join('');
 
-  const rows = rec.summary || [];
-  function rankBadge(val, key, lowerBetter=true) {{
-    if (val == null || isNaN(Number(val))) return '--';
-    const nums = rows.map(r => r[key]).filter(v => v != null && !isNaN(Number(v))).map(Number);
-    const display = key === 'cpu_pct' ? fmt(val, '%') : fmt(val);
-    if (nums.length < 2) return display;
-    const min = Math.min(...nums), max = Math.max(...nums);
-    if (min === max) return display;
-    const n = Number(val);
-    const isBest = lowerBetter ? n === min : n === max;
-    const isWorst = lowerBetter ? n === max : n === min;
-    if (isBest) return `<span class="badge ok">${{display}}</span>`;
-    if (isWorst) return `<span class="badge bad">${{display}}</span>`;
-    return display;
-  }}
-
-  document.getElementById('detailBody').innerHTML = rows.map(x => `
-    <tr><td><b>${{x.tool}}</b></td><td>${{x.streams ?? '--'}}</td><td>${{fmt(x.down_mbps)}} / ${{x.down_mb != null ? fmt(x.down_mb) : '--'}} <span class="badge ${{badgeClass(x.down_delta)}}">${{x.down_delta}}</span></td>
-    <td>${{fmt(x.up_mbps)}} / ${{x.up_mb != null ? fmt(x.up_mb) : '--'}} <span class="badge ${{badgeClass(x.up_delta)}}">${{x.up_delta}}</span></td>
-    <td>${{rankBadge(x.ping_ms, 'ping_ms', true)}}</td><td>${{rankBadge(x.elapsed_s, 'elapsed_s', true)}}</td><td>${{rankBadge(x.cpu_pct, 'cpu_pct', true)}}</td><td>${{rankBadge(x.peak_rss_mb, 'peak_rss_mb', true)}}</td><td class="trunc" title="${{(x.server||'').replace(/"/g,'&quot;')}}">${{x.server||''}}</td></tr>`).join('');
+  document.getElementById('detailBody').innerHTML = (rec.summary || []).map(x => `
+    <tr><td><b>${{x.tool}}</b></td><td>${{x.streams ?? '--'}}</td>
+    <td>${{fmt(x.down_mbps)}} <span class="badge ${{badgeClass(x.down_delta)}}">${{x.down_delta}}</span></td>
+    <td>${{fmt(x.up_mbps)}} <span class="badge ${{badgeClass(x.up_delta)}}">${{x.up_delta}}</span></td>
+    <td>${{fmt1(x.ping_ms)}} / ${{fmt1(x.jitter_ms)}}</td>
+    <td>${{fmt1(x.down_latency_ms)}} / ${{fmt1(x.up_latency_ms)}}</td>
+    <td>${{fmt1(x.packet_loss_pct,'%')}}</td>
+    <td><b>${{x.blip_score || '--'}}</b></td>
+    <td>${{fmt1(x.cpu_pct,'%')}}</td>
+    <td>${{fmt1(x.peak_rss_mb)}}</td>
+    <td class="trunc" title="${{(x.server||'').replace(/"/g,'&quot;')}}">${{x.server||''}}</td></tr>`).join('');
 
   document.getElementById('histBody').innerHTML = list.slice().reverse().map(({{r, i}}) => {{
     const m = Object.fromEntries((r.summary||[]).map(x => [x.tool, x]));
@@ -720,7 +1146,7 @@ function render() {{
     return `<tr class="clickable ${{i===selectedIdx?'selected':''}}" data-idx="${{i}}">
       <td>${{fmtTs(r.timestamp, false)}}</td><td>${{r.blip_version}} (${{r.git_sha}})</td>
       <td>${{connLabel(r)}}</td><td>${{r.tag||'--'}}</td><td>${{fmt(rb.down_mbps)}}</td><td>${{fmt(rb.up_mbps)}}</td>
-      <td>${{fmt(rr.down_mbps)}}</td><td>${{fmt(rr.up_mbps)}}</td></tr>`;
+      <td>${{fmt(rr.down_mbps)}}</td><td>${{fmt(rr.up_mbps)}}</td><td class="trunc">${{r.notes||''}}</td></tr>`;
   }}).join('');
 }}
 document.getElementById('histBody').addEventListener('click', (e) => {{
@@ -728,7 +1154,6 @@ document.getElementById('histBody').addEventListener('click', (e) => {{
   if (!row) return;
   selectedIdx = Number(row.dataset.idx);
   render();
-  window.scrollTo({{ top: 0, behavior: 'smooth' }});
 }});
 connSel.onchange = render;
 tagSel.onchange = render;
@@ -741,10 +1166,223 @@ render();
     return html_path
 
 
+def generate_public_dashboard(public_json_path: Path, html_path: Path = DEFAULT_PUBLIC_HTML) -> Path:
+    """Render standalone public transparency dashboard (for GitHub Pages) from releases.json."""
+    ledger = {"updated_at": "", "releases": []}
+    if public_json_path.exists():
+        ledger = json.loads(public_json_path.read_text(encoding="utf-8"))
+    data_json = json.dumps(ledger)
+    html = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>blip — Public Speed Test Accuracy &amp; Benchmarks</title>
+<style>
+  :root {{
+    --bg: #0b0f14; --card: #121821; --border: #263140; --text: #e8eef6;
+    --muted: #8b9bb0; --accent: #38bdf8; --good: #22c55e; --warn: #f59e0b; --bad: #ef4444; --up: #a78bfa;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; padding: 28px 20px 64px; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
+  .wrap {{ max-width: 1120px; margin: 0 auto; }}
+  header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }}
+  h1 {{ margin: 0 0 6px; font-size: 24px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .sub {{ color: var(--muted); max-width: 720px; }}
+  .cta {{ display: flex; gap: 10px; flex-wrap: wrap; }}
+  .btn {{ text-decoration: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; border: 1px solid var(--border); color: var(--text); background: var(--card); }}
+  .btn-primary {{ background: var(--accent); color: #06131c; border-color: var(--accent); }}
+  .section-title {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 28px 0 12px; }}
+  .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }}
+  .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }}
+  .kpi-lbl {{ color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }}
+  .kpi-val {{ font-size: 26px; font-weight: 700; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .kpi-sub {{ font-size: 12px; color: var(--muted); margin-top: 6px; }}
+  .pill {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }}
+  .good {{ background: rgba(34,197,94,.16); color: var(--good); }}
+  .warn {{ background: rgba(245,158,11,.16); color: var(--warn); }}
+  .bad {{ background: rgba(239,68,68,.16); color: var(--bad); }}
+  .info {{ background: rgba(56,189,248,.16); color: var(--accent); }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th, td {{ text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }}
+  th {{ color: var(--muted); font-weight: 600; }}
+  select {{ background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; }}
+  .remark-box {{ background: #0f1620; border-left: 3px solid var(--accent); padding: 12px 14px; border-radius: 6px; margin-top: 12px; font-size: 13px; }}
+  .table-wrap {{ overflow-x: auto; }}
+  footer {{ margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }}
+  a {{ color: var(--accent); }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>blip — Accuracy &amp; Benchmark Ledger</h1>
+      <div class="sub">
+        Public, reproducible speed-test accuracy tracking across every engine release.
+        Combines <b>Tier-1 Synthetic Ground-Truth Lab</b> runs (zero ISP noise) and
+        <b>Tier-2 Real-World Multi-CLI</b> comparisons against Ookla, Cloudflare, M-Lab, LibreSpeed, Apple networkQuality, and Netflix Fast.
+      </div>
+    </div>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/picogeeks/blip/issues/47" target="_blank" rel="noopener">Critique Methodology ↗</a>
+      <a class="btn" href="https://github.com/picogeeks/blip/blob/main/docs/methodology.md" target="_blank" rel="noopener">Formulas &amp; Changelog ↗</a>
+      <a class="btn" href="https://picogeeks.com/tools/blip/benchmarks" target="_blank" rel="noopener">picogeeks.com View ↗</a>
+    </div>
+  </header>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+    <div style="font-size:13px;color:var(--muted)" id="releaseMeta">Loading benchmark ledger...</div>
+    <select id="releaseSelect"></select>
+  </div>
+
+  <div class="cards" id="scorecard"></div>
+  <div id="remarkWrap"></div>
+
+  <div class="section-title">Tier-1 Synthetic Ground-Truth Lab (Zero ISP Noise)</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Profile</th><th>Download (Exp → Got / Error)</th><th>Upload (Exp → Got / Error)</th><th>Ping (Exp → Got)</th><th>Bloat ↓/↑ (p95)</th><th>Grade</th><th>Verdict</th></tr></thead>
+      <tbody id="labBody"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Tier-2 Real-World Multi-CLI Field Comparison</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Tool</th><th>Streams</th><th>Down (Mbps)</th><th>Δ Down</th><th>Up (Mbps)</th><th>Δ Up</th><th>Ping / Jit</th><th>Loaded ↓/↑</th><th>Score</th><th>CPU / RAM</th></tr></thead>
+      <tbody id="fieldBody"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Version-by-Version Engine Ledger</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Version</th><th>Methodology</th><th>Environment</th><th>Lab Pass</th><th>Field Δ ↓</th><th>Field Δ ↑</th><th>Gate</th><th>Remarks</th></tr></thead>
+      <tbody id="ledgerBody"></tbody>
+    </table>
+  </div>
+
+  <footer>
+    <span>Published from <code>benchmarks/public/releases.json</code> (privacy-scrubbed; zero PII).</span>
+    <span><a href="https://github.com/picogeeks/blip">github.com/picogeeks/blip</a> · by picogeeks</span>
+  </footer>
+</div>
+<script>
+const LEDGER = {data_json};
+const RELEASES = LEDGER.releases || [];
+const sel = document.getElementById('releaseSelect');
+let curIdx = RELEASES.length - 1;
+
+RELEASES.forEach((r, i) => {{
+  sel.add(new Option(`v${{r.blip_version}} (${{r.methodology_version || '--'}}) · ${{r.env_label}} · ${{r.date}}`, String(i)));
+}});
+if (curIdx >= 0) sel.value = String(curIdx);
+
+function pill(text, cls) {{ return `<span class="pill ${{cls}}">${{text}}</span>`; }}
+function fmt(v, d=2, s='') {{ return v == null ? '--' : `${{Number(v).toFixed(d)}}${{s}}`; }}
+function deltaCls(delta) {{
+  if (!delta || delta === 'ref' || delta === '--') return 'info';
+  const n = Math.abs(parseFloat(delta));
+  return isNaN(n) ? 'info' : (n <= 8 ? 'good' : (n <= 18 ? 'warn' : 'bad'));
+}}
+
+function render() {{
+  if (!RELEASES.length) {{
+    document.getElementById('releaseMeta').textContent = 'No public benchmark entries published yet.';
+    return;
+  }}
+  const r = RELEASES[curIdx];
+  document.getElementById('releaseMeta').innerHTML =
+    `Release <b>v${{r.blip_version}}</b> (${{r.git_sha}}) · Methodology <b>${{r.methodology_version || '--'}}</b> · ${{r.env_label}} (${{r.os}}) · ${{r.date}}`;
+
+  const lab = r.lab;
+  const field = r.field_summary || [];
+  const blip = field.find(x => x.tool === 'blip') || {{}};
+  const labPass = lab ? `${{lab.passed}}/${{lab.total}}` : '--';
+  const labCls = lab ? (lab.all_passed ? 'good' : 'warn') : 'info';
+  const gatePass = r.regression_gate ? r.regression_gate.passed : (lab ? lab.all_passed : true);
+
+  document.getElementById('scorecard').innerHTML = `
+    <div class="card"><div class="kpi-lbl">Ground-Truth Lab</div><div class="kpi-val">${{labPass}}</div><div class="kpi-sub">${{pill(lab && lab.all_passed ? 'ALL PASS' : (lab ? 'NEEDS WORK' : 'NO LAB DATA'), labCls)}} Deterministic suite</div></div>
+    <div class="card"><div class="kpi-lbl">Field Download</div><div class="kpi-val" style="color:var(--good)">${{fmt(blip.down_mbps, 2, ' Mbps')}}</div><div class="kpi-sub">vs ${{r.ref_tool || 'ref'}}: ${{pill(blip.down_delta || '--', deltaCls(blip.down_delta))}}</div></div>
+    <div class="card"><div class="kpi-lbl">Field Upload</div><div class="kpi-val" style="color:var(--up)">${{fmt(blip.up_mbps, 2, ' Mbps')}}</div><div class="kpi-sub">vs ${{r.ref_tool || 'ref'}}: ${{pill(blip.up_delta || '--', deltaCls(blip.up_delta))}}</div></div>
+    <div class="card"><div class="kpi-lbl">Footprint &amp; Gate</div><div class="kpi-val" style="color:var(--accent)">${{fmt(blip.peak_rss_mb, 1, ' MB')}}</div><div class="kpi-sub">CPU ${{fmt(blip.cpu_pct, 1, '%')}} · ${{pill(gatePass ? 'NO REGRESSION' : 'REGRESSION', gatePass ? 'good' : 'bad')}}</div></div>
+  `;
+
+  document.getElementById('remarkWrap').innerHTML = r.remarks
+    ? `<div class="remark-box"><b>Engine Notes (v${{r.blip_version}}):</b> ${{r.remarks}}</div>`
+    : '';
+
+  document.getElementById('labBody').innerHTML = lab && lab.profiles && lab.profiles.length
+    ? lab.profiles.map(p => `
+      <tr>
+        <td><b>${{p.profile}}</b><div style="font-size:11px;color:var(--muted)">${{p.description}}</div></td>
+        <td>${{p.expected.down_mbps}} → <b>${{fmt(p.measured.down_mbps, 1)}}</b> (${{p.errors.down_pct >= 0 ? '+' : ''}}${{p.errors.down_pct}}%)</td>
+        <td>${{p.expected.up_mbps}} → <b>${{fmt(p.measured.up_mbps, 1)}}</b> (${{p.errors.up_pct >= 0 ? '+' : ''}}${{p.errors.up_pct}}%)</td>
+        <td>${{p.expected.idle_rtt_ms}} → <b>${{fmt(p.measured.ping_ms, 1)}} ms</b></td>
+        <td>+${{fmt(p.measured.down_bloat_ms, 0)}} / +${{fmt(p.measured.up_bloat_ms, 0)}} (p95 +${{fmt(p.measured.p95_bloat_ms, 0)}})</td>
+        <td><b>${{p.measured.blip_score || '--'}}</b> <span style="color:var(--muted)">(exp ${{p.expected.expected_grade || '--'}})</span></td>
+        <td>${{pill(p.pass ? 'PASS' : 'FAIL', p.pass ? 'good' : 'bad')}}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="7" style="color:var(--muted)">No Tier-1 lab data attached to this release entry.</td></tr>';
+
+  document.getElementById('fieldBody').innerHTML = field.length
+    ? field.map(x => `
+      <tr>
+        <td><b>${{x.tool}}</b></td>
+        <td>${{x.streams || '--'}}</td>
+        <td>${{fmt(x.down_mbps)}}</td>
+        <td>${{pill(x.down_delta || '--', deltaCls(x.down_delta))}}</td>
+        <td>${{fmt(x.up_mbps)}}</td>
+        <td>${{pill(x.up_delta || '--', deltaCls(x.up_delta))}}</td>
+        <td>${{fmt(x.ping_ms, 1)}} / ${{fmt(x.jitter_ms, 1)}}</td>
+        <td>${{fmt(x.down_latency_ms, 1)}} / ${{fmt(x.up_latency_ms, 1)}}</td>
+        <td><b>${{x.blip_score || '--'}}</b></td>
+        <td>${{fmt(x.cpu_pct, 1, '%')}} / ${{fmt(x.peak_rss_mb, 1, ' MB')}}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="10" style="color:var(--muted)">No field benchmark runs attached to this release entry.</td></tr>';
+
+  document.getElementById('ledgerBody').innerHTML = RELEASES.slice().reverse().map((row, revI) => {{
+    const idx = RELEASES.length - 1 - revI;
+    const fb = (row.field_summary || []).find(x => x.tool === 'blip') || {{}};
+    const lp = row.lab ? `${{row.lab.passed}}/${{row.lab.total}}` : '--';
+    const gp = row.regression_gate ? row.regression_gate.passed : (row.lab ? row.lab.all_passed : true);
+    return `<tr style="cursor:pointer;${{idx===curIdx?'background:#1a2332':''}}" data-i="${{idx}}">
+      <td><b>v${{row.blip_version}}</b> <span style="color:var(--muted)">(${{row.git_sha}})</span></td>
+      <td>${{row.methodology_version || '--'}}</td>
+      <td>${{row.env_label}}</td>
+      <td>${{pill(lp, row.lab && row.lab.all_passed ? 'good' : 'warn')}}</td>
+      <td>${{fb.down_delta || '--'}}</td>
+      <td>${{fb.up_delta || '--'}}</td>
+      <td>${{pill(gp ? 'PASS' : 'FAIL', gp ? 'good' : 'bad')}}</td>
+      <td style="max-width:340px">${{row.remarks || '--'}}</td>
+    </tr>`;
+  }}).join('');
+}}
+
+sel.onchange = () => {{ curIdx = Number(sel.value); render(); }};
+document.getElementById('ledgerBody').addEventListener('click', (e) => {{
+  const tr = e.target.closest('tr[data-i]');
+  if (!tr) return;
+  curIdx = Number(tr.dataset.i);
+  sel.value = String(curIdx);
+  render();
+  window.scrollTo({{ top: 0, behavior: 'smooth' }});
+}});
+render();
+</script>
+</body>
+</html>"""
+    html_path.parent.mkdir(parents=True, exist_ok=True)
+    html_path.write_text(html, encoding="utf-8")
+    return html_path
+
+
 def main() -> int:
     configure_stdio_utf8()
     parser = argparse.ArgumentParser(
-        description="Benchmark `blip` sequentially against reference speedtest CLIs."
+        description="Industrial benchmark, regression gate, and public release-ledger harness for `blip`."
     )
     parser.add_argument(
         "--tools",
@@ -757,19 +1395,40 @@ def main() -> int:
     parser.add_argument("--blip-bin", type=Path, default=DEFAULT_BLIP_BIN, help="Path to blip binary")
     parser.add_argument("--baseline-bin", type=Path, default=None, help="Optional baseline blip binary for A/B")
     parser.add_argument("--blip-args", default="", help="Extra args for blip (e.g. '--duration 8')")
+    parser.add_argument("--shuffle", action="store_true", default=None, help="Randomize tool order per round (default when rounds >= 2)")
+    parser.add_argument("--no-shuffle", dest="shuffle", action="store_false", help="Keep fixed tool order across rounds")
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed for --shuffle (default: 42)")
+    parser.add_argument("--lab-json", type=Path, default=None, help="Attach Tier-1 lab_bench.py JSON output to this session")
+    parser.add_argument("--assert-no-regression", action="store_true", help="Exit non-zero if blip regresses vs baseline/lab")
+    parser.add_argument("--max-regression-pct", type=float, default=8.0, help="Allowed regression tolerance pct (default: 8.0)")
     parser.add_argument("--tag", default="", help="Environment tag (e.g. 'home-fiber-1g', 'vpn')")
-    parser.add_argument("--notes", default="", help="Free-form notes")
+    parser.add_argument("--notes", default="", help="Free-form notes (issue/fix/result remarks)")
+    parser.add_argument("--publish", action="store_true", help="Also upsert privacy-scrubbed entry into benchmarks/public/releases.json")
+    parser.add_argument("--public-json", type=Path, default=DEFAULT_PUBLIC_JSON, help="Path to public releases.json")
+    parser.add_argument("--public-html", type=Path, default=DEFAULT_PUBLIC_HTML, help="Path to public GitHub Pages HTML dashboard")
+    parser.add_argument("--env-label", default="", help="Privacy-safe public environment label (e.g. 'Home Wi-Fi 50M (IN)')")
+    parser.add_argument("--methodology-version", default="", help="Methodology version tag (e.g. 'M2', 'M3')")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="JSONL log path")
     parser.add_argument("--compare-versions", action="store_true", help="Summarize recorded versions and exit")
-    parser.add_argument("--report", action="store_true", help="Regenerate benchmarks/report.html from results.jsonl and exit")
+    parser.add_argument("--report", action="store_true", help="Regenerate HTML dashboards from logs and exit")
     args = parser.parse_args()
 
     if args.compare_versions:
         return compare_versions(args.out)
     if args.report:
         out_html = generate_html_report(args.out)
-        print(f"Saved HTML dashboard -> {out_html}")
+        print(f"Saved local HTML dashboard -> {out_html}")
+        if args.public_json.exists():
+            pub_html = generate_public_dashboard(args.public_json, args.public_html)
+            print(f"Saved public HTML dashboard -> {pub_html}")
         return 0
+
+    lab_report: dict[str, Any] | None = None
+    if args.lab_json:
+        if not args.lab_json.exists():
+            print(f"Lab JSON not found: {args.lab_json}", file=sys.stderr)
+            return 2
+        lab_report = json.loads(args.lab_json.read_text(encoding="utf-8"))
 
     requested = [t.strip() for t in args.tools.split(",") if t.strip()]
     available: list[tuple[str, str]] = []
@@ -793,40 +1452,45 @@ def main() -> int:
         print("No benchmark tools available.", file=sys.stderr)
         return 1
 
+    do_shuffle = args.shuffle if args.shuffle is not None else (args.rounds >= 2)
+    rng = random.Random(args.seed)
     blip_args = shlex.split(args.blip_args)
     sha, branch = git_info()
     tool_runs: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in available}
 
-    print(f"Running {args.rounds} round(s) across: {', '.join(n for n, _ in available)}")
+    order_desc = "shuffled per round" if do_shuffle else "fixed order"
+    print(f"Running {args.rounds} round(s) ({order_desc}) across: {', '.join(n for n, _ in available)}")
     for r_idx in range(1, args.rounds + 1):
-        print(f"\n--- Round {r_idx}/{args.rounds} ---")
-        for t_idx, (tool, exe) in enumerate(available):
+        round_tools = list(available)
+        if do_shuffle:
+            rng.shuffle(round_tools)
+        print(f"\n--- Round {r_idx}/{args.rounds} ({' -> '.join(n for n, _ in round_tools)}) ---")
+        for t_idx, (tool, exe) in enumerate(round_tools):
             print(f"  [{tool}] running...", flush=True)
             try:
                 res = run_single_tool(tool, exe, blip_args, timeout=args.timeout)
                 tool_runs[tool].append(res)
                 print(
-                    f"  [{tool}] down={res['down_mbps']:.2f} Mbps ({fmt_val(res.get('down_mb'), ' MB')})  "
-                    f"up={res['up_mbps']:.2f} Mbps ({fmt_val(res.get('up_mb'), ' MB')})  "
-                    f"ping={fmt_val(res.get('ping_ms'), ' ms')}  "
-                    f"cpu={fmt_val(res.get('cpu_pct'), '%')}  ram={fmt_val(res.get('peak_rss_mb'), ' MB')}  "
+                    f"  [{tool}] down={res['down_mbps']:.2f} Mbps ({fmt_val1(res.get('down_mb'), ' MB')})  "
+                    f"up={res['up_mbps']:.2f} Mbps ({fmt_val1(res.get('up_mb'), ' MB')})  "
+                    f"ping={fmt_val1(res.get('ping_ms'), ' ms')}  "
+                    f"cpu={fmt_val1(res.get('cpu_pct'), '%')}  ram={fmt_val1(res.get('peak_rss_mb'), ' MB')}  "
                     f"({res['elapsed_s']}s)"
                 )
             except Exception as e:
                 print(f"  [{tool}] ERROR: {e}", file=sys.stderr)
 
-            is_last = r_idx == args.rounds and t_idx == len(available) - 1
+            is_last = r_idx == args.rounds and t_idx == len(round_tools) - 1
             if not is_last and args.cooldown > 0:
                 time.sleep(args.cooldown)
 
-    ref_tool = next(
-        (t for t in ("speedtest", "networkQuality", "fast", "librespeed-cli") if tool_runs.get(t)),
-        None,
-    )
-    summary_rows, md_table, term_table = build_summary_table(tool_runs, ref_tool)
+    ref_tool = next((t for t in REF_PRIORITY if tool_runs.get(t)), None)
+    summary_rows, md_table, term_table, noise_info = build_summary_table(tool_runs, ref_tool)
     total_down_mb, total_up_mb, total_mb = compute_total_data_mb(tool_runs)
+    reg_gate = evaluate_regression_gate(summary_rows, ref_tool, lab_report, args.max_regression_pct)
 
     blip_meta = tool_runs.get("blip", [{}])[-1] if tool_runs.get("blip") else {}
+    methodology_ver = args.methodology_version or blip_meta.get("methodology_version") or "M2"
     connection = {
         "isp": blip_meta.get("isp"),
         "location": blip_meta.get("location"),
@@ -840,12 +1504,14 @@ def main() -> int:
         "timestamp": now_local.isoformat(),
         "timestamp_human": format_local_ts(now_local),
         "blip_version": blip_meta.get("version") or "unknown",
+        "methodology_version": methodology_ver,
         "git_sha": sha,
         "branch": branch,
         "os": f"{platform.system()} {platform.machine()}",
         "tag": args.tag,
         "notes": args.notes,
         "rounds": args.rounds,
+        "shuffled": do_shuffle,
         "total_down_mb": total_down_mb,
         "total_up_mb": total_up_mb,
         "total_mb": total_mb,
@@ -854,6 +1520,9 @@ def main() -> int:
         "vpn": connection["vpn"],
         "edge": connection["edge"],
         "ref_tool": ref_tool,
+        "noise": noise_info,
+        "regression_gate": reg_gate,
+        "lab": lab_report,
         "summary": summary_rows,
         "raw": tool_runs,
     }
@@ -862,17 +1531,25 @@ def main() -> int:
     with args.out.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
+    noise_md = ""
+    if noise_info.get("isp_noisy"):
+        noise_md = (
+            f"\n> **ISP Variance Warning:** Reference tool `{ref_tool}` showed "
+            f"`↓{noise_info['ref_spread_down_pct']}% / ↑{noise_info['ref_spread_up_pct']}%` spread across rounds.\n"
+        )
+
     md_report = "\n".join(
         [
-            f"# `blip` Benchmark Report",
-            f"",
+            "# `blip` Benchmark Report",
+            "",
             f"- **Timestamp:** `{record['timestamp_human']}`",
-            f"- **blip Version:** `{record['blip_version']}` (`{branch}` @ `{sha}`)",
+            f"- **blip Version:** `{record['blip_version']}` (`{methodology_ver}`, `{branch}` @ `{sha}`)",
             f"- **OS:** `{record['os']}` | **ISP:** `{connection['isp'] or '--'}` | **Location:** `{connection['location'] or '--'}`",
             f"- **Interface:** `{connection['iface'] or '--'}` | **VPN:** `{connection['vpn'] or 'none'}` | **Edge:** `{connection['edge'] or '--'}`",
-            f"- **Rounds:** `{args.rounds}` | **Total Data Used:** `{total_mb:.1f} MB` (`{total_down_mb:.1f} MB` ↓ / `{total_up_mb:.1f} MB` ↑) | **Reference:** `{ref_tool or 'none'}`"
+            f"- **Rounds:** `{args.rounds}` ({order_desc}) | **Total Data Used:** `{total_mb:.1f} MB` (`{total_down_mb:.1f} MB` ↓ / `{total_up_mb:.1f} MB` ↑) | **Reference:** `{ref_tool or 'none'}`"
             + (f" | **Tag:** `{args.tag}`" if args.tag else ""),
-            f"",
+            *( [f"- **Remarks:** {args.notes}"] if args.notes else [] ),
+            noise_md,
             md_table,
             "",
         ]
@@ -886,11 +1563,35 @@ def main() -> int:
         + (f" + {connection['vpn']}" if connection["vpn"] else "")
         + f" | Edge: {connection['edge'] or '--'}"
     )
+    if noise_info.get("isp_noisy"):
+        print(
+            f"[WARN] High ISP variance detected ({ref_tool} spread: "
+            f"↓{noise_info['ref_spread_down_pct']}% / ↑{noise_info['ref_spread_up_pct']}%)"
+        )
     print(f"Total Data Used ({args.rounds} round(s)): {total_mb:.1f} MB ({total_down_mb:.1f} MB ↓ + {total_up_mb:.1f} MB ↑)\n")
     print(term_table)
+
+    if reg_gate["checks"]:
+        print("\nRegression Gate:")
+        for chk in reg_gate["checks"]:
+            tag = "PASS" if chk["pass"] else "FAIL"
+            print(f"  [{tag}] {chk['name']}: {chk['detail']}")
+
+    if args.publish:
+        env_label = args.env_label or args.tag or f"{platform.system()} Field"
+        pub_entry = sanitize_public_entry(record, env_label, args.notes, methodology_ver, lab_report)
+        upsert_public_ledger(args.public_json, pub_entry)
+        pub_html = generate_public_dashboard(args.public_json, args.public_html)
+        print(f"Published sanitized entry -> {args.public_json}")
+        print(f"Updated public dashboard -> {pub_html}")
+
     print(f"\nSaved JSONL -> {args.out}")
     print(f"Saved report -> {DEFAULT_LATEST_MD}")
     print(f"Saved dashboard -> {html_path}")
+
+    if args.assert_no_regression and not reg_gate["passed"]:
+        print("\n[FAIL] Regression gate failed!", file=sys.stderr)
+        return 1
     return 0
 
 

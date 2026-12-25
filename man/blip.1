@@ -23,11 +23,15 @@ to inspect saved runs, or
 .B \-\-doctor
 to diagnose runtime and network health.
 .PP
-Speed tests measure idle latency (median, min, max, and jitter), packet loss
-(OS
+Speed tests measure idle latency (median, min, max, and jitter), idle and
+loaded packet loss (RFC 5389 UDP STUN on Cloudflare with automatic native
+Windows
+.B IcmpSendEcho
+/ Unix
 .B ping
-ICMP with automatic HTTP probe fallback), loaded latency (bufferbloat during
-download and upload), download throughput, and upload throughput against
+ICMP and HTTP fallback), loaded latency (bufferbloat during download and upload
+with saturation confidence checks), download throughput, and upload throughput
+against
 .B speed.cloudflare.com
 and automatically fall back to alternative endpoints if Cloudflare returns an
 HTTP 403 or WAF block.
@@ -120,10 +124,25 @@ Select the test preset (legacy MB alias):
 Target duration per transfer phase in seconds (2\-60; overrides preset).
 .TP
 .BI \-\-streams " N"
-Parallel TCP streams per phase (1\-16; default: adaptive auto-scaling from 2 to 8 streams).
+Parallel TCP streams per phase (1\-16; default: adaptive auto-scaling from 2 to 16 streams).
 .TP
 .BI \-\-max\-bytes " MB"
-Maximum transfer ceiling per phase in megabytes (10\-10000; safety cap).
+Maximum transfer ceiling per phase in megabytes (10\-10000; safety cap, auto-stretches on >=1 Gbps links unless explicitly set).
+.TP
+.BI \-\-plan " DOWN[/UP]"
+Expected ISP plan speed in Mbps (e.g.,
+.B 300
+or
+.BR 300/100 )
+for Waveform-aligned >=75% bufferbloat saturation verification.
+.TP
+.B \-\-bufferbloat
+Run extended bufferbloat soak test (12s+/phase, 100ms loaded probes, full
+med/mean/p95/max latency stats, and local gateway diagnosis).
+.TP
+.B \-\-explain
+Print plain-English metric glossary, blip Score thresholds, and formulas, then
+exit.
 .TP
 .BR \-p ", " \-\-privacy
 Enable Privacy Mode: redact ISP, location, public/LAN IP, interface device
@@ -171,6 +190,13 @@ When combined with
 .BR \-\-history ,
 filters saved runs and summary stats by server ID or edge node IATA
 (case-insensitive).
+.TP
+.B \-\-fastest
+Probe up to 10 candidate servers in parallel (optionally scoped by
+.BR \-\-country )
+and automatically run against the lowest-RTT healthy node.
+Conflicts with
+.BR \-\-server .
 .TP
 .BI \-\-expect\-edge " IATA"
 Warn on standard error and set
@@ -307,6 +333,8 @@ Supported keys:
 .BR duration " (2\-60 seconds),"
 .BR streams " (\(dqauto\(dq or 1\-16),"
 .BR max_bytes " (10\-10000 MB),"
+.BR plan_down_mbps " (0.5\-100000 Mbps),"
+.BR plan_up_mbps " (0.5\-100000 Mbps),"
 .BR privacy " (boolean),"
 .BR color " (boolean),"
 .BR unicode " (boolean),"

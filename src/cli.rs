@@ -11,7 +11,7 @@ use crate::bufferbloat::{compute_blip_score, compute_suitability, explain_glossa
 use crate::constants::{
     build_logo_lines, format_edge_node, format_mb_pair_cell, format_speed_cell, format_speed_parts,
     iface_media_type, mask_iface_ascii, render_thick_bar, split_legacy_iface_vpn, to_ascii,
-    SpeedUnit, MASK_ASCII, SIZE_PRESETS, VERSION,
+    SpeedUnit, MASK_ASCII, METHODOLOGY_VERSION, SIZE_PRESETS, VERSION,
 };
 use crate::engine::{SpeedTestRunner, TestError, TestOptions, TestPhase};
 use crate::export::{atomic_write_file, render_export, ExportFormat};
@@ -239,6 +239,13 @@ pub struct CliArgs {
     pub server: Option<String>,
 
     #[arg(
+        long = "fastest",
+        conflicts_with = "server",
+        help = "Probe candidate servers in parallel and auto-select the lowest-RTT node"
+    )]
+    pub fastest: bool,
+
+    #[arg(
         long = "country",
         value_name = "COUNTRY",
         help = "Select a test server by country code or name (e.g., BE, DE, Germany)"
@@ -257,6 +264,13 @@ pub struct CliArgs {
         help = "Warn on stderr and set edge_matched in JSON if edge node IATA differs (e.g., BOM)"
     )]
     pub expect_edge: Option<String>,
+
+    #[arg(
+        long = "plan",
+        value_name = "DOWN[/UP]",
+        help = "Expected ISP plan speed in Mbps (e.g., 300 or 300/100) for bufferbloat saturation verification"
+    )]
+    pub plan: Option<String>,
 
     #[arg(
         long = "explain",
@@ -547,6 +561,8 @@ pub fn run_cli_test(
     streams_override: Option<usize>,
     max_bytes_override: Option<u64>,
     bufferbloat_mode: bool,
+    plan_down_mbps: Option<f64>,
+    plan_up_mbps: Option<f64>,
     privacy: bool,
     save_history: bool,
     db_path: &Path,
@@ -556,6 +572,7 @@ pub fn run_cli_test(
     check_updates: bool,
     server: &ServerSpec,
     expect_edge: Option<&str>,
+    fastest_summary: Option<&str>,
 ) -> i32 {
     let is_pretty = format == OutputFormat::Pretty;
     let is_json = format == OutputFormat::Json;
@@ -589,7 +606,10 @@ pub fn run_cli_test(
         max_up_bytes: max_bytes_override
             .map(|mb| mb * 1_000_000)
             .unwrap_or(default_up_bytes),
+        explicit_max_bytes: max_bytes_override.is_some(),
         bufferbloat_mode,
+        plan_down_mbps,
+        plan_up_mbps,
     };
     let runner = SpeedTestRunner::new();
 
@@ -621,6 +641,9 @@ pub fn run_cli_test(
                 &["muted"],
             )
         );
+        if let Some(fastest_msg) = fastest_summary {
+            out.log(&out.style(fastest_msg, &["accent"]));
+        }
         out.log(&out.style(
             "Detecting local interface & network metadata...",
             &["white"],
@@ -926,6 +949,7 @@ pub fn run_cli_test(
             let mut payload = serde_json::json!({
                 "ok": true,
                 "version": VERSION,
+                "methodology_version": METHODOLOGY_VERSION,
                 "tested_at": tested_at,
                 "privacy_mode": privacy,
                 "saved": save_history,
@@ -935,6 +959,8 @@ pub fn run_cli_test(
                 "ping_max_ms": round1(res.ping_max_ms),
                 "jitter_ms": round1(res.jitter_ms),
                 "packet_loss_pct": round1(res.packet_loss_pct),
+                "down_loss_pct": round1(res.down_loss_pct),
+                "up_loss_pct": round1(res.up_loss_pct),
                 "loss_source": res.loss_source,
                 "down_latency_ms": round1(res.down_latency_ms),
                 "up_latency_ms": round1(res.up_latency_ms),
@@ -945,6 +971,7 @@ pub fn run_cli_test(
                 "tail_spike": blip_score.as_ref().map(|b| b.tail_spike),
                 "down_latency_stats": res.down_latency_stats,
                 "up_latency_stats": res.up_latency_stats,
+                "saturation": res.saturation,
                 "gateway": json_gateway,
                 "suitability": suitability,
                 "download_mbps": (res.down_mbps * 100.0).round() / 100.0,
@@ -1024,10 +1051,16 @@ pub fn run_cli_test(
         }
         _ => format!("{:.1} ms", res.ping_ms),
     };
-    let loss_summary = match (res.packet_loss_pct, res.loss_source.as_deref()) {
+    let loss_base = match (res.packet_loss_pct, res.loss_source.as_deref()) {
         (Some(loss), Some(src)) => format!("{loss:.1}% ({})", src.to_uppercase()),
         (Some(loss), None) => format!("{loss:.1}%"),
         _ => "—".to_string(),
+    };
+    let loss_summary = match (res.down_loss_pct, res.up_loss_pct) {
+        (Some(dl), Some(ul)) => to_ascii(&format!("{loss_base}  ↓ {dl:.1}%  ↑ {ul:.1}%")),
+        (Some(dl), None) => to_ascii(&format!("{loss_base}  ↓ {dl:.1}%")),
+        (None, Some(ul)) => to_ascii(&format!("{loss_base}  ↑ {ul:.1}%")),
+        (None, None) => loss_base,
     };
     let loaded_summary = format_loaded_summary(
         res.down_latency_ms,
@@ -1035,10 +1068,34 @@ pub fn run_cli_test(
         res.up_latency_ms,
         res.up_latency_stats.as_ref().map(|s| s.jitter_ms),
     );
-    let summary_lines = [
+    let mut summary_lines: Vec<(&str, String, &str)> = vec![
         ("Latency", latency_summary, "warn"),
         ("Loss", loss_summary, "warn"),
         ("Loaded", loaded_summary, "accent"),
+    ];
+    if bufferbloat_mode {
+        if let Some(ref ds) = res.down_latency_stats {
+            summary_lines.push((
+                "Down Lat",
+                format!(
+                    "med {:.1} / mean {:.1} / p95 {:.1} / max {:.1} ms",
+                    ds.median_ms, ds.mean_ms, ds.p95_ms, ds.max_ms
+                ),
+                "down",
+            ));
+        }
+        if let Some(ref us) = res.up_latency_stats {
+            summary_lines.push((
+                "Up Lat",
+                format!(
+                    "med {:.1} / mean {:.1} / p95 {:.1} / max {:.1} ms",
+                    us.median_ms, us.mean_ms, us.p95_ms, us.max_ms
+                ),
+                "up",
+            ));
+        }
+    }
+    summary_lines.extend([
         (
             "Download",
             format!("{:.2} Mbps ({:.0} MB)", res.down_mbps, res.actual_down_mb),
@@ -1054,7 +1111,7 @@ pub fn run_cli_test(
             format!("{} • {}", final_meta.edge, final_meta.server),
             "accent",
         ),
-    ];
+    ]);
 
     let score_parts = blip_score.as_ref().map(|bs| {
         let score_col = match bs.grade {
@@ -1096,6 +1153,11 @@ pub fn run_cli_test(
             format!("Upload used cross-host fallback ({up_srv})")
         }
     });
+    let caution_plain = if !res.saturation.confident {
+        res.saturation.warnings.first().map(|w| to_ascii(w))
+    } else {
+        None
+    };
 
     // Dynamically size box_w (66..=78) so score, diagnosis, and loaded jitter fit cleanly.
     let mut content_max = 62usize;
@@ -1107,6 +1169,9 @@ pub fn run_cli_test(
     content_max = content_max.max(1 + app_plain.chars().count() + 1);
     if let Some(ref d) = diag_plain {
         content_max = content_max.max(1 + "Diagnosis: ".len() + d.chars().count() + 1);
+    }
+    if let Some(ref c) = caution_plain {
+        content_max = content_max.max(1 + "Caution  : ".len() + c.chars().count() + 1);
     }
     if let Some(ref n) = note_plain {
         content_max = content_max.max(1 + "Note: ".len() + n.chars().count() + 1);
@@ -1205,6 +1270,20 @@ pub fn run_cli_test(
             out.style("│", &["accent"]),
             out.style(prefix, &["muted"]),
             out.style(&disp, &["accent"]),
+            pad,
+            out.style("│", &["accent"])
+        );
+    }
+    if let Some(ref caution) = caution_plain {
+        let prefix = " Caution  : ";
+        let disp = trunc(caution, inner_w.saturating_sub(prefix.len() + 1));
+        let used = prefix.len() + disp.chars().count();
+        let pad = " ".repeat(inner_w.saturating_sub(used));
+        println!(
+            "{}{}{}{}{}",
+            out.style("│", &["accent"]),
+            out.style(prefix, &["warn", "bold"]),
+            out.style(&disp, &["warn"]),
             pad,
             out.style("│", &["accent"])
         );
