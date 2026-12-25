@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Tier-1 Deterministic Synthetic Ground-Truth Lab Benchmark for `blip`.
+Stage 1 · Synthetic Test for `blip`.
 
-Spins up a local multithreaded HTTP/1.1 keep-alive mock server (LibreSpeed
+Spins up a local multithreaded HTTP/1.1 keep-alive simulator (LibreSpeed
 protocol: /empty.php, /garbage.php, POST /empty.php) with shared token-bucket
-bandwidth shaping, exact RTT/jitter injection, and load-dependent bufferbloat.
+bandwidth shaping, sub-millisecond RTT/jitter injection, and load-dependent
+bufferbloat.
 
-Because the true network parameters (Mbps, idle RTT, loaded bloat) are known
-exactly, this harness eliminates home-ISP / Wi-Fi variance and acts as a hard
-CI regression gate for engine changes.
+Because the true simulated parameters (Mbps, idle RTT, loaded bloat) are known
+exactly, Stage 1 eliminates ISP/Wi-Fi variance and acts as a fast cross-OS PR
+regression gate for engine changes.
 """
 
 from __future__ import annotations
@@ -688,7 +689,7 @@ def render_table(results: list[dict[str, Any]]) -> str:
 
 def main() -> int:
     configure_stdio_utf8()
-    parser = argparse.ArgumentParser(description="Tier-1 deterministic synthetic ground-truth lab for blip.")
+    parser = argparse.ArgumentParser(description="Stage 1 · Synthetic Test for blip (deterministic local simulator).")
     parser.add_argument("--blip-bin", type=Path, default=DEFAULT_BLIP_BIN, help="Path to blip binary")
     parser.add_argument(
         "--profiles",
@@ -698,7 +699,7 @@ def main() -> int:
     parser.add_argument("--duration", type=int, default=None, help="Override phase duration seconds")
     parser.add_argument("--quick", action="store_true", help="Shorter 4s phase duration for fast CI checks")
     parser.add_argument("--assert", dest="assert_pass", action="store_true", help="Exit non-zero if any profile fails")
-    parser.add_argument("--json-out", type=Path, default=None, help="Write detailed JSON report to path")
+    parser.add_argument("--json-out", type=Path, default=None, help="Write detailed Stage 1 JSON report to path")
     args = parser.parse_args()
 
     if not args.blip_bin.exists():
@@ -708,12 +709,12 @@ def main() -> int:
     selected = [p.strip() for p in args.profiles.split(",") if p.strip()]
     for name in selected:
         if name not in PROFILES:
-            print(f"Unknown lab profile: {name} (available: {', '.join(PROFILES)})", file=sys.stderr)
+            print(f"Unknown Stage 1 profile: {name} (available: {', '.join(PROFILES)})", file=sys.stderr)
             return 2
 
     dur_override = 4 if args.quick and args.duration is None else args.duration
     results: list[dict[str, Any]] = []
-    print(f"Running Tier-1 Synthetic Ground-Truth Lab against {args.blip_bin}...")
+    print(f"Running Stage 1 · Synthetic Test against {args.blip_bin}...")
     for name in selected:
         prof = PROFILES[name]
         print(f"  [{name}] {prof.description}...", flush=True)
@@ -730,7 +731,7 @@ def main() -> int:
 
     passed_count = sum(1 for r in results if r["pass"])
     print("\n" + render_table(results))
-    print(f"\nLab Summary: {passed_count}/{len(results)} profiles passed.")
+    print(f"\nStage 1 Synthetic Test Summary: {passed_count}/{len(results)} profiles passed.")
 
     report = {
         "timestamp": datetime.now().astimezone().isoformat(),
@@ -745,7 +746,7 @@ def main() -> int:
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        print(f"Saved lab JSON -> {args.json_out}")
+        print(f"Saved Stage 1 JSON -> {args.json_out}")
 
     if args.assert_pass and not report["all_passed"]:
         return 1

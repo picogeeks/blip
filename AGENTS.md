@@ -25,8 +25,7 @@
   - `src/cli.rs` — Headless `--cli` (`--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`), `--history`, `--export`, `--list-servers`, `--changelog`, `--explain`, and `--check-update` (`--copy`, `--open`) output
   - `src/tui.rs` — `BlipTuiApp` (`ratatui` + `crossterm` dashboard, modals, and event loop)
   - `src/tests.rs` — Unit & offline mock-HTTP tests (`#[cfg(test)]`)
-  - `scripts/lab_bench.py` — Tier-1 deterministic synthetic ground-truth lab (`SharedTokenBucket`, RTT/jitter/bufferbloat injection, `--assert` CI gate)
-  - `scripts/benchmark.py` — Tier-2 cross-platform benchmark, regression gate, & public ledger harness (`blip` vs `speedtest`, `cfspeedtest`, `speed-cloudflare-cli`, `ndt7-client`, `librespeed-cli`, `networkQuality`, `fast`) with `scripts/README.md`
+  - `blip-bench/` — Self-contained 3-Stage Benchmark Suite (`stage1_synthetic.py`, `stage2_netem.py`, `stage3_field.py`, `publish_ci_ledger.py`, `README.md`)
   - `scripts/verify_release.py` — Offline + optional `--live` end-to-end verifier for all 10 update channels, changelog, and server switching
 - **Non-Blocking UI & Thread Safety:**
   - All network I/O (`fetch_network_meta`, `run_test`, `check_for_update`, server catalog refresh) must run in background `std::thread::spawn` threads and communicate via `Arc<Mutex<...>>` or `std::sync::mpsc` channels.

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Industrial-grade cross-tool speedtest benchmark, regression gate, and public
-release-ledger harness for `blip`.
+Stage 3 · Real-World Multi-CLI Comparison, regression gate, and public
+release-ledger harness for `blip` (`blip-bench`).
 
-Runs `blip` sequentially (with optional randomized round ordering) against
-installed reference CLIs (`speedtest`, `cfspeedtest`, `speed-cloudflare-cli`,
-`ndt7-client`, `librespeed-cli`, `networkQuality`, `fast`), records version +
-methodology + git + network metadata to JSONL, checks for regressions against
-a baseline binary and/or Tier-1 synthetic lab JSON, and exports sanitized public
-release records & dashboards.
+Runs `blip` sequentially (with randomized per-round ordering) against installed
+reference CLIs (`speedtest`, `speedtest-go`, `cfspeedtest`, `cloudflare-speed-cli`,
+`speedtest-tui`, `speed-cloudflare-cli`, `ndt7-client`, `librespeed-cli`,
+`networkQuality`, `fast`), records version + methodology + git + network
+metadata to JSONL, checks regressions against a baseline binary plus Stage 1
+(Synthetic Test) and Stage 2 (Kernel Emulation) JSON reports, and exports
+sanitized public release records & dashboards.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -45,7 +47,10 @@ DEFAULT_BLIP_BIN = REPO_ROOT / "target" / "release" / ("blip.exe" if IS_WINDOWS 
 ALL_TOOLS = [
     "blip",
     "speedtest",
+    "speedtest-go",
     "cfspeedtest",
+    "cloudflare-speed-cli",
+    "speedtest-tui",
     "speed-cloudflare-cli",
     "ndt7-client",
     "librespeed-cli",
@@ -55,11 +60,14 @@ ALL_TOOLS = [
 
 REF_PRIORITY = (
     "speedtest",
+    "speedtest-go",
     "cfspeedtest",
+    "cloudflare-speed-cli",
     "speed-cloudflare-cli",
     "ndt7-client",
     "networkQuality",
     "librespeed-cli",
+    "speedtest-tui",
     "fast",
 )
 
@@ -112,8 +120,19 @@ def detect_tool_path(name: str, blip_bin: Path) -> str | None:
             return str(blip_bin)
         return shutil.which("blip.exe" if IS_WINDOWS else "blip")
     if IS_WINDOWS and name in ("fast", "speed-cloudflare-cli"):
-        return shutil.which(f"{name}.cmd") or shutil.which(name)
-    return shutil.which(name)
+        found = shutil.which(f"{name}.cmd") or shutil.which(name)
+        if found:
+            return found
+    found = shutil.which(name)
+    if found:
+        return found
+    # Also check standard Cargo & Go user bin dirs so freshly installed CLIs work out of the box.
+    ext = ".exe" if IS_WINDOWS else ""
+    for extra_dir in (Path.home() / ".cargo" / "bin", Path.home() / "go" / "bin"):
+        cand = extra_dir / f"{name}{ext}"
+        if cand.exists() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
 
 
 def run_cmd(cmd: list[str], timeout: int = 120) -> tuple[int, str, str, float, dict[str, Any]]:
@@ -125,16 +144,29 @@ def run_cmd(cmd: list[str], timeout: int = 120) -> tuple[int, str, str, float, d
     }
     use_wait4 = hasattr(os, "wait4") and _resource is not None
     if use_wait4:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            _, status, rusage = os.wait4(proc.pid, 0)
-            out = proc.stdout.read() if proc.stdout else ""
-            err = proc.stderr.read() if proc.stderr else ""
+        # Redirect stdout/stderr to temp files rather than 64 KB pipes so verbose tools
+        # (like ndt7-client NDJSON) can never deadlock `os.wait4`, and poll with WNOHANG
+        # so `--timeout` is always enforced cleanly.
+        with tempfile.TemporaryFile(mode="w+b") as out_f, tempfile.TemporaryFile(mode="w+b") as err_f:
+            proc = subprocess.Popen(cmd, stdout=out_f, stderr=err_f)
+            deadline = t0 + max(1, timeout)
+            while True:
+                pid, status, rusage = os.wait4(proc.pid, os.WNOHANG)
+                if pid != 0:
+                    break
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    try:
+                        os.wait4(proc.pid, 0)
+                    except ChildProcessError:
+                        pass
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                time.sleep(0.05)
+
+            out_f.seek(0)
+            err_f.seek(0)
+            out = out_f.read().decode("utf-8", errors="replace")
+            err = err_f.read().decode("utf-8", errors="replace")
             rc = os.waitstatus_to_exitcode(status)
             elapsed = max(time.monotonic() - t0, 0.001)
             cpu_time = float(rusage.ru_utime) + float(rusage.ru_stime)
@@ -146,9 +178,6 @@ def run_cmd(cmd: list[str], timeout: int = 120) -> tuple[int, str, str, float, d
                 "peak_rss_mb": round(rss_mb, 1),
             }
             return rc, out, err, elapsed, rusage_metrics
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            raise
     else:
         proc = subprocess.run(
             cmd,
@@ -247,8 +276,55 @@ def parse_speedtest(stdout: str) -> dict[str, Any]:
 
 
 def parse_cfspeedtest(stdout: str) -> dict[str, Any]:
-    """Parse JSON from `cfspeedtest --output-format json` (handles Rust crate variants)."""
+    """Parse JSON from `cfspeedtest --output-format json`."""
     data = json.loads(stdout)
+
+    # Current cfspeedtest crate schema: {"metadata": ..., "speed_measurements": [...], "latency_measurement": {...}}
+    measurements = data.get("speed_measurements")
+    if isinstance(measurements, list):
+        def pick_best(kind: str) -> float:
+            cands = [
+                m for m in measurements
+                if str(m.get("test_type", "")).lower() == kind
+                and int(m.get("successes") or 0) > 0
+            ]
+            if not cands:
+                return 0.0
+            # Largest completed payload tier reflects sustained throughput (Cloudflare methodology)
+            best = max(cands, key=lambda m: int(m.get("payload_size") or 0))
+            val = best.get("median") if best.get("median") is not None else best.get("avg")
+            return round(float(val or 0.0), 2)
+
+        lat_m = data.get("latency_measurement") or {}
+        samples = [float(x) for x in (lat_m.get("latency_measurements") or []) if x is not None]
+        if samples:
+            ping_ms = round(statistics.median(samples), 2)
+            jitter_ms = (
+                round(
+                    sum(abs(samples[i] - samples[i - 1]) for i in range(1, len(samples)))
+                    / (len(samples) - 1),
+                    2,
+                )
+                if len(samples) >= 2
+                else 0.0
+            )
+        else:
+            avg_lat = lat_m.get("avg_latency_ms")
+            ping_ms = round(float(avg_lat), 2) if avg_lat is not None else None
+            jitter_ms = None
+        meta = data.get("metadata") or {}
+        colo = meta.get("colo") or ""
+        return {
+            "down_mbps": pick_best("download"),
+            "up_mbps": pick_best("upload"),
+            "down_mb": None,
+            "up_mb": None,
+            "ping_ms": ping_ms,
+            "jitter_ms": jitter_ms,
+            "server": f"Cloudflare {colo}".strip() if colo else "speed.cloudflare.com",
+        }
+
+    # Fallback for older cfspeedtest dict schema
     dl = data.get("download")
     ul = data.get("upload")
 
@@ -288,6 +364,100 @@ def parse_cfspeedtest(stdout: str) -> dict[str, Any]:
         "ping_ms": round(float(ping_ms), 2) if ping_ms is not None else None,
         "jitter_ms": round(float(jitter_ms), 2) if jitter_ms is not None else None,
         "server": srv_str,
+    }
+
+
+def parse_cloudflare_speed_cli(stdout: str) -> dict[str, Any]:
+    """Parse JSON from Rust `cloudflare-speed-cli --json --auto-save false`."""
+    data = json.loads(stdout)
+    dl = data.get("download") or {}
+    ul = data.get("upload") or {}
+    idle = data.get("idle_latency") or {}
+    dl_lat = data.get("loaded_latency_download") or {}
+    ul_lat = data.get("loaded_latency_upload") or {}
+    udp = (data.get("experimental_udp") or {}).get("latency") or {}
+    loss_pct = None
+    if udp.get("sent"):
+        sent = float(udp["sent"])
+        recv = float(udp.get("received", 0))
+        if sent > 0:
+            loss_pct = round(((sent - recv) / sent) * 100.0, 2)
+    elif idle.get("sent"):
+        sent = float(idle["sent"])
+        recv = float(idle.get("received", 0))
+        if sent > 0:
+            loss_pct = round(((sent - recv) / sent) * 100.0, 2)
+
+    colo = ((data.get("meta") or {}).get("colo")) or {}
+    srv = f"Cloudflare {colo.get('iata', '')}".strip() if isinstance(colo, dict) and colo.get("iata") else "speed.cloudflare.com"
+    dl_bytes = dl.get("bytes")
+    ul_bytes = ul.get("bytes")
+    return {
+        "down_mbps": round(float(dl.get("mbps") or 0.0), 2),
+        "up_mbps": round(float(ul.get("mbps") or 0.0), 2),
+        "down_mb": round(float(dl_bytes) / 1_000_000.0, 1) if dl_bytes is not None else None,
+        "up_mb": round(float(ul_bytes) / 1_000_000.0, 1) if ul_bytes is not None else None,
+        "ping_ms": round(float(idle["median_ms"]), 2) if idle.get("median_ms") is not None else None,
+        "jitter_ms": round(float(idle["jitter_ms"]), 2) if idle.get("jitter_ms") is not None else None,
+        "packet_loss_pct": loss_pct,
+        "down_latency_ms": round(float(dl_lat["median_ms"]), 1) if dl_lat.get("median_ms") is not None else None,
+        "up_latency_ms": round(float(ul_lat["median_ms"]), 1) if ul_lat.get("median_ms") is not None else None,
+        "streams": "6↓/6↑",
+        "server": srv,
+    }
+
+
+def parse_speedtest_tui(stdout: str) -> dict[str, Any]:
+    """Parse JSON from Rust `speedtest-tui --json`."""
+    data = json.loads(stdout)
+    ping = data.get("ping") or {}
+    dl = data.get("download") or {}
+    ul = data.get("upload") or {}
+    dl_bytes = dl.get("bytes_transferred")
+    ul_bytes = ul.get("bytes_transferred")
+    prov = data.get("provider") or "cloudflare"
+    return {
+        "down_mbps": round(float(dl.get("speed_mbps") or 0.0), 2),
+        "up_mbps": round(float(ul.get("speed_mbps") or 0.0), 2),
+        "down_mb": round(float(dl_bytes) / 1_000_000.0, 1) if dl_bytes is not None else None,
+        "up_mb": round(float(ul_bytes) / 1_000_000.0, 1) if ul_bytes is not None else None,
+        "ping_ms": round(float(ping["latency_ms"]), 2) if ping.get("latency_ms") is not None else None,
+        "jitter_ms": round(float(ping["jitter_ms"]), 2) if ping.get("jitter_ms") is not None else None,
+        "packet_loss_pct": round(float(ping["packet_loss_percent"]), 2) if ping.get("packet_loss_percent") is not None else None,
+        "server": f"speedtest-tui ({prov})",
+    }
+
+
+def parse_speedtest_go(stdout: str) -> dict[str, Any]:
+    """Parse JSON from Go `speedtest-go --json` (dl_speed/ul_speed are bytes/sec, latency in ns)."""
+    data = json.loads(stdout)
+    servers = data.get("servers") or []
+    srv = servers[0] if servers else {}
+    dl_mbps = round((float(srv.get("dl_speed") or 0.0) * 8.0) / 1_000_000.0, 2)
+    ul_mbps = round((float(srv.get("ul_speed") or 0.0) * 8.0) / 1_000_000.0, 2)
+    lat_ns = srv.get("latency")
+    jit_ns = srv.get("jitter")
+    ping_ms = round(float(lat_ns) / 1_000_000.0, 2) if lat_ns is not None else None
+    jitter_ms = round(float(jit_ns) / 1_000_000.0, 2) if jit_ns is not None else None
+    pl = srv.get("packet_loss") or {}
+    loss_pct = None
+    if isinstance(pl, dict) and pl.get("max") is not None and pl.get("sent") is not None:
+        total = int(pl["max"]) + 1
+        sent = int(pl["sent"])
+        if total > 0:
+            loss_pct = round(max(0.0, (total - sent) / total) * 100.0, 2)
+    sponsor = srv.get("sponsor") or ""
+    loc = srv.get("name") or ""
+    srv_name = f"{sponsor} ({loc})" if (sponsor and loc) else (sponsor or loc or "Ookla (speedtest-go)")
+    return {
+        "down_mbps": dl_mbps,
+        "up_mbps": ul_mbps,
+        "down_mb": None,
+        "up_mb": None,
+        "ping_ms": ping_ms,
+        "jitter_ms": jitter_ms,
+        "packet_loss_pct": loss_pct,
+        "server": srv_name,
     }
 
 
@@ -465,14 +635,23 @@ def run_single_tool(
     elif tool == "speedtest":
         cmd = [exe, "--format=json", "--accept-license", "--accept-gdpr"]
         parser = parse_speedtest
+    elif tool == "speedtest-go":
+        cmd = [exe, "--json"]
+        parser = parse_speedtest_go
     elif tool == "cfspeedtest":
         cmd = [exe, "--output-format", "json"]
         parser = parse_cfspeedtest
+    elif tool == "cloudflare-speed-cli":
+        cmd = [exe, "--json", "--auto-save", "false"]
+        parser = parse_cloudflare_speed_cli
+    elif tool == "speedtest-tui":
+        cmd = [exe, "--json"]
+        parser = parse_speedtest_tui
     elif tool == "speed-cloudflare-cli":
         cmd = [exe, "--json"]
         parser = parse_speed_cloudflare_cli
     elif tool == "ndt7-client":
-        cmd = [exe, "-format", "json"]
+        cmd = [exe, "-format", "json", "-quiet"]
         parser = parse_ndt7
     elif tool == "networkQuality":
         cmd = [exe, "-s", "-c"]
@@ -726,22 +905,31 @@ def build_summary_table(
 def evaluate_regression_gate(
     summary_rows: list[dict[str, Any]],
     ref_tool: str | None,
-    lab_report: dict[str, Any] | None,
+    stage1_report: dict[str, Any] | None,
     max_regression_pct: float = 8.0,
+    stage2_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Check blip against baseline binary (if present) and Tier-1 lab assertions."""
+    """Check blip against baseline binary (if present), Stage 1, and Stage 2 assertions."""
     by_tool = {r["tool"]: r for r in summary_rows}
     blip = by_tool.get("blip")
     base = by_tool.get("baseline")
     ref = by_tool.get(ref_tool) if ref_tool else None
 
     checks: list[dict[str, Any]] = []
-    if lab_report is not None:
+    if stage1_report is not None:
         checks.append(
             {
-                "name": "Tier-1 Synthetic Lab Ground Truth",
-                "detail": f"{lab_report.get('passed', 0)}/{lab_report.get('total', 0)} profiles passed",
-                "pass": bool(lab_report.get("all_passed")),
+                "name": "Stage 1 · Synthetic Test",
+                "detail": f"{stage1_report.get('passed', 0)}/{stage1_report.get('total', 0)} profiles passed",
+                "pass": bool(stage1_report.get("all_passed")),
+            }
+        )
+    if stage2_report is not None:
+        checks.append(
+            {
+                "name": "Stage 2 · Kernel Emulation",
+                "detail": f"{stage2_report.get('passed', 0)}/{stage2_report.get('total', 0)} profiles passed",
+                "pass": bool(stage2_report.get("all_passed")),
             }
         )
 
@@ -804,7 +992,9 @@ def sanitize_public_entry(
     env_label: str,
     remarks: str,
     methodology_version: str,
-    lab_report: dict[str, Any] | None,
+    stage1_report: dict[str, Any] | None,
+    stage2_report: dict[str, Any] | None = None,
+    ci_run_url: str | None = None,
 ) -> dict[str, Any]:
     """Strip personal ISP/location/IP/VPN identifiers so the ledger is safe to publish."""
     conn = record.get("connection") or {}
@@ -814,9 +1004,17 @@ def sanitize_public_entry(
     sanitized_summary: list[dict[str, Any]] = []
     for row in record.get("summary", []):
         srv = row.get("server") or ""
-        # Keep generic provider name, drop local ISP/town names for home runs
-        if row["tool"] == "speedtest" and "(" in srv:
+        # Keep generic provider name, drop local ISP/town/edge names
+        if row["tool"] == "speedtest":
             srv = "Ookla Nearest Server"
+        elif row["tool"] == "speedtest-go":
+            srv = "Ookla Server (speedtest-go)"
+        elif row["tool"] in ("cfspeedtest", "cloudflare-speed-cli", "speed-cloudflare-cli"):
+            srv = "speed.cloudflare.com (Anycast)"
+        elif row["tool"] == "speedtest-tui":
+            srv = "speedtest-tui (Cloudflare)"
+        elif row["tool"] == "ndt7-client":
+            srv = "M-Lab ndt7 Server"
         elif row["tool"] == "librespeed-cli":
             srv = "LibreSpeed Public Node"
         sanitized_summary.append(
@@ -845,12 +1043,12 @@ def sanitize_public_entry(
             }
         )
 
-    lab_summary = None
-    if lab_report:
-        lab_summary = {
-            "passed": lab_report.get("passed"),
-            "total": lab_report.get("total"),
-            "all_passed": lab_report.get("all_passed"),
+    stage1_summary = None
+    if stage1_report:
+        stage1_summary = {
+            "passed": stage1_report.get("passed"),
+            "total": stage1_report.get("total"),
+            "all_passed": stage1_report.get("all_passed"),
             "profiles": [
                 {
                     "profile": r["profile"],
@@ -860,7 +1058,28 @@ def sanitize_public_entry(
                     "errors": r["errors"],
                     "pass": r["pass"],
                 }
-                for r in lab_report.get("results", [])
+                for r in stage1_report.get("results", [])
+            ],
+        }
+
+    stage2_summary = None
+    if stage2_report:
+        stage2_summary = {
+            "kernel": stage2_report.get("kernel"),
+            "passed": stage2_report.get("passed"),
+            "total": stage2_report.get("total"),
+            "all_passed": stage2_report.get("all_passed"),
+            "profiles": [
+                {
+                    "profile": r["profile"],
+                    "description": r["description"],
+                    "kernel_config": r.get("kernel_config"),
+                    "ground_truth": r.get("ground_truth"),
+                    "librespeed_cli": r.get("librespeed_cli"),
+                    "blip": r.get("blip"),
+                    "pass": r["pass"],
+                }
+                for r in stage2_report.get("results", [])
             ],
         }
 
@@ -879,14 +1098,21 @@ def sanitize_public_entry(
         "ref_tool": record.get("ref_tool"),
         "noise": record.get("noise"),
         "remarks": remarks,
+        "ci_run_url": ci_run_url,
         "regression_gate": record.get("regression_gate"),
-        "lab": lab_summary,
-        "field_summary": sanitized_summary,
+        "stage1": stage1_summary,
+        "stage2": stage2_summary,
+        "stage3": sanitized_summary,
     }
 
 
 def upsert_public_ledger(public_path: Path, entry: dict[str, Any]) -> list[dict[str, Any]]:
-    ledger: dict[str, Any] = {"schema_version": 1, "updated_at": datetime.now().astimezone().isoformat(), "releases": []}
+    ledger: dict[str, Any] = {
+        "schema_version": 2,
+        "source": "github-actions",
+        "updated_at": datetime.now().astimezone().isoformat(),
+        "releases": [],
+    }
     if public_path.exists():
         try:
             loaded = json.loads(public_path.read_text(encoding="utf-8"))
@@ -1217,19 +1443,44 @@ def generate_public_dashboard(public_json_path: Path, html_path: Path = DEFAULT_
 <div class="wrap">
   <header>
     <div>
-      <h1>blip — Accuracy &amp; Benchmark Ledger</h1>
+      <h1>blip — 3-Stage Benchmark &amp; Accuracy Ledger</h1>
       <div class="sub">
-        Public, reproducible speed-test accuracy tracking across every engine release.
-        Combines <b>Tier-1 Synthetic Ground-Truth Lab</b> runs (zero ISP noise) and
-        <b>Tier-2 Real-World Multi-CLI</b> comparisons against Ookla, Cloudflare, M-Lab, LibreSpeed, Apple networkQuality, and Netflix Fast.
+        Public, reproducible accuracy tracking for shipped <code>blip</code> releases — run exclusively on
+        <b>GitHub Actions CI (Ubuntu datacenter)</b> so results stay clean, repeatable, and free of home Wi-Fi variance.
       </div>
     </div>
     <div class="cta">
       <a class="btn btn-primary" href="https://github.com/picogeeks/blip/issues/47" target="_blank" rel="noopener">Critique Methodology ↗</a>
       <a class="btn" href="https://github.com/picogeeks/blip/blob/main/docs/methodology.md" target="_blank" rel="noopener">Formulas &amp; Changelog ↗</a>
+      <a class="btn" href="https://github.com/picogeeks/blip/tree/main/blip-bench" target="_blank" rel="noopener">blip-bench Suite ↗</a>
       <a class="btn" href="https://picogeeks.com/tools/blip/benchmarks" target="_blank" rel="noopener">picogeeks.com View ↗</a>
     </div>
   </header>
+
+  <div class="section-title" style="margin-top:0">How We Benchmark blip (3-Stage Suite)</div>
+  <div class="cards" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-bottom:24px;">
+    <div class="card">
+      <div class="kpi-lbl">Stage 1 · Synthetic Test</div>
+      <div style="font-size:13px;color:var(--text);margin-top:6px;line-height:1.5">
+        Deterministic local HTTP/1.1 simulator enforcing exact fixed speeds, RTT, jitter, and steady/spiky bufferbloat. Cross-OS, zero ISP noise.
+      </div>
+      <div class="kpi-sub"><code>blip-bench/stage1_synthetic.py</code></div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">Stage 2 · Kernel Emulation</div>
+      <div style="font-size:13px;color:var(--text);margin-top:6px;line-height:1.5">
+        Real Linux kernel <code>tc netem</code> + <code>fq_codel</code>/<code>bfifo</code> virtual router validating <code>blip</code> directly against <code>iperf3</code> &amp; <code>irtt</code> on the same wire.
+      </div>
+      <div class="kpi-sub"><code>blip-bench/stage2_netem.py</code></div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">Stage 3 · Real-World Comparison</div>
+      <div style="font-size:13px;color:var(--text);margin-top:6px;line-height:1.5">
+        Shuffled multi-round runs on GitHub Actions Ubuntu datacenter comparing <code>blip</code> against Ookla, Cloudflare CLIs, M-Lab <code>ndt7</code>, and LibreSpeed.
+      </div>
+      <div class="kpi-sub"><code>blip-bench/stage3_field.py</code></div>
+    </div>
+  </div>
 
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
     <div style="font-size:13px;color:var(--muted)" id="releaseMeta">Loading benchmark ledger...</div>
@@ -1239,28 +1490,130 @@ def generate_public_dashboard(public_json_path: Path, html_path: Path = DEFAULT_
   <div class="cards" id="scorecard"></div>
   <div id="remarkWrap"></div>
 
-  <div class="section-title">Tier-1 Synthetic Ground-Truth Lab (Zero ISP Noise)</div>
+  <div class="section-title">Stage 1 · Synthetic Test (Zero ISP Noise)</div>
   <div class="card table-wrap">
     <table>
       <thead><tr><th>Profile</th><th>Download (Exp → Got / Error)</th><th>Upload (Exp → Got / Error)</th><th>Ping (Exp → Got)</th><th>Bloat ↓/↑ (p95)</th><th>Grade</th><th>Verdict</th></tr></thead>
-      <tbody id="labBody"></tbody>
+      <tbody id="stage1Body"></tbody>
     </table>
   </div>
 
-  <div class="section-title">Tier-2 Real-World Multi-CLI Field Comparison</div>
+  <div class="section-title">Stage 2 · Kernel Emulation (Linux <code>tc netem</code> vs. <code>iperf3</code> &amp; <code>irtt</code>)</div>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Kernel Profile</th><th>Queue / Loss</th><th>iperf3 Truth (↓/↑)</th><th>blip (↓/↑)</th><th>Ping / Bloat</th><th>Loss</th><th>Verdict</th></tr></thead>
+      <tbody id="stage2Body"></tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Stage 3 · Real-World Multi-CLI Comparison (GitHub Actions CI)</div>
   <div class="card table-wrap">
     <table>
       <thead><tr><th>Tool</th><th>Streams</th><th>Down (Mbps)</th><th>Δ Down</th><th>Up (Mbps)</th><th>Δ Up</th><th>Ping / Jit</th><th>Loaded ↓/↑</th><th>Score</th><th>CPU / RAM</th></tr></thead>
-      <tbody id="fieldBody"></tbody>
+      <tbody id="stage3Body"></tbody>
     </table>
   </div>
 
-  <div class="section-title">Version-by-Version Engine Ledger</div>
+  <div class="section-title">Version-by-Version Shipped Release Ledger</div>
   <div class="card table-wrap">
     <table>
-      <thead><tr><th>Version</th><th>Methodology</th><th>Environment</th><th>Lab Pass</th><th>Field Δ ↓</th><th>Field Δ ↑</th><th>Gate</th><th>Remarks</th></tr></thead>
+      <thead><tr><th>Version</th><th>Methodology</th><th>Environment</th><th>Stage 1</th><th>Stage 2</th><th>Stage 3 Δ ↓/↑</th><th>Gate</th><th>Remarks</th></tr></thead>
       <tbody id="ledgerBody"></tbody>
     </table>
+  </div>
+
+  <div class="section-title">Methodology &amp; Capabilities Comparison (Documented Facts Only)</div>
+  <p style="font-size:12px;color:var(--muted);margin:-4px 0 12px 0;">
+    We intentionally avoid publishing self-graded /10 scores. Below is a factual comparison of how each tool measures.
+  </p>
+  <div class="card table-wrap">
+    <table>
+      <thead><tr><th>Tool</th><th>Transport &amp; Network</th><th>Throughput Formula</th><th>Idle &amp; Loaded Latency</th><th>Packet Loss</th><th>Saturation Guard</th><th>License &amp; Client</th></tr></thead>
+      <tbody>
+        <tr style="background:rgba(56,189,248,.07)">
+          <td><b>blip v0.11.0 (M3)</b></td>
+          <td>Multi-stream HTTPS (up to 16 streams); Cloudflare Anycast + LibreSpeed / Hetzner / custom</td>
+          <td>10% trimmed mean (down); Server-ACK OLS on <code>HTTP 200</code> (up)</td>
+          <td>16 paced warm probes (<code>Server-Timing</code> subtracted); 6-worker fixed-cadence loaded pool (<code>A+</code>–<code>F</code> + gateway diag)</td>
+          <td>RFC 5389 UDP STUN (200/400 pkts, 0.5%/0.25%) + loaded UDP loss; Win32 <code>IcmpSendEcho</code> / Unix ICMP → HTTP</td>
+          <td><span class="pill good">Yes</span> (<code>--plan</code> ≥75% + steady/plateau checks)</td>
+          <td>MIT · Native Rust CLI/TUI (~13 MB RAM)</td>
+        </tr>
+        <tr>
+          <td><b>Ookla Speedtest</b></td>
+          <td>Raw TCP/TLS multi-stream; 16,000+ ISP-local &amp; global servers</td>
+          <td>Dynamic multi-stream trimmed bandwidth</td>
+          <td>Low-latency probes to nearest ISP node; concurrent loaded latency (<code>iqm</code>/min/max)</td>
+          <td>Proprietary UDP packet-loss test on supported servers</td>
+          <td>No</td>
+          <td>Proprietary · C++ CLI / Web / Apps (~29 MB RAM)</td>
+        </tr>
+        <tr>
+          <td><b>Cloudflare Speed</b></td>
+          <td>Stepped HTTPS (HTTP/2+3 in browser); Cloudflare Anycast</td>
+          <td>Stepped payloads (100 KB–100 MB); 90th percentile</td>
+          <td>~20 HTTP probes (<code>Server-Timing</code> subtracted); concurrent loaded percentiles</td>
+          <td>WebRTC TURN/UDP (1,000 pkts, 0.1% precision) in browser</td>
+          <td>No</td>
+          <td>Open JS SDK · Browser (unofficial CLIs: <code>cfspeedtest</code>, <code>cloudflare-speed-cli</code>)</td>
+        </tr>
+        <tr>
+          <td><b>Waveform Bufferbloat</b></td>
+          <td>Multi-stream HTTPS; Cloudflare CDN</td>
+          <td>Time-bounded multi-stream down &amp; up</td>
+          <td>Fixed-rate concurrent probes; grades <code>A+</code>–<code>F</code> on mean added latency</td>
+          <td>Not measured</td>
+          <td><span class="pill good">Yes</span> (≥75% saturation warning)</td>
+          <td>Proprietary · Browser only (no CLI)</td>
+        </tr>
+        <tr>
+          <td><b>Apple networkQuality</b></td>
+          <td>Multi-flow HTTP/2 &amp; HTTP/3; Apple CDN</td>
+          <td>Auto-converging concurrent flows (or sequential <code>-s</code>)</td>
+          <td>Base RTT + IETF RFC 9097 RPM under load</td>
+          <td>Not reported</td>
+          <td>Auto-convergence</td>
+          <td>macOS built-in (open IETF spec) · ~125 MB RAM</td>
+        </tr>
+        <tr>
+          <td><b>M-Lab ndt7-client</b></td>
+          <td>Single-stream WebSocket/TLS; M-Lab research nodes</td>
+          <td>10s single TCP flow via kernel <code>TCP_INFO</code> (server BBR)</td>
+          <td>Kernel <code>MinRTT</code> &amp; <code>SmoothedRTT</code> under single-flow load</td>
+          <td>TCP retransmission rate (<code>TotalRetrans / SegsOut</code>)</td>
+          <td>No</td>
+          <td>Apache-2.0 · Official Go CLI + BigQuery dataset</td>
+        </tr>
+        <tr>
+          <td><b>LibreSpeed</b></td>
+          <td>Multi-stream HTTP; community &amp; self-hosted nodes</td>
+          <td>Time-bounded multi-stream with warmup discard</td>
+          <td>Warm HTTP probes (no loaded latency in standard CLI)</td>
+          <td>Not measured</td>
+          <td>No</td>
+          <td>LGPL-3.0 · Self-hostable Web + Go CLI</td>
+        </tr>
+        <tr>
+          <td><b>Netflix Fast</b></td>
+          <td>Parallel HTTPS; Netflix Open Connect (OCA) CDN</td>
+          <td>Adaptive parallel chunks converging on stable window</td>
+          <td>Unloaded &amp; loaded RTT to nearest OCA</td>
+          <td>Not measured</td>
+          <td>No</td>
+          <td>Proprietary · Browser / headless Chromium CLI (~500 MB RAM)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-title">Known Limitations &amp; Independent Audit</div>
+  <div class="card" style="font-size:13px;line-height:1.65;color:var(--muted);">
+    <ul style="margin:0;padding-left:20px;">
+      <li><b style="color:var(--text)">Server distance bias:</b> Ookla runs 16,000+ ISP-local servers (often 1–15 ms away), whereas <code>blip</code> defaults to Cloudflare Anycast. Comparing <code>blip</code> against <code>cfspeedtest</code> and <code>cloudflare-speed-cli</code> isolates pure engine behavior on the same Cloudflare edge.</li>
+      <li><b style="color:var(--text)">Synthetic vs. kernel emulation:</b> Stage 1 (<code>blip-bench/stage1_synthetic.py</code>) uses a fast user-space simulator for cross-OS PR checks; Stage 2 (<code>blip-bench/stage2_netem.py</code>) validates <code>blip</code> directly against <code>iperf3</code> and <code>irtt</code> across real Linux kernel <code>tc netem</code> queues (<code>fq_codel</code>, bloated <code>bfifo</code>, real packet loss) in CI.</li>
+      <li><b style="color:var(--text)">CI-only public numbers:</b> All published entries come from GitHub Actions <code>ubuntu-latest</code> datacenter runners comparing shipped releases (never home Wi-Fi or intermediate dev alphas).</li>
+      <li><b style="color:var(--text)">Extreme 5–10 Gbps &amp; packet-loss ceilings:</b> Blocking HTTP/1.1 (<code>ureq</code>, up to 16 streams, 1 MB buffers) is rock-solid up to ~2.5 Gbps; saturating 5–10 Gbps cleanly will benefit from async HTTP/2+3 later. Cloudflare Web's 1,000-packet WebRTC probe achieves 0.1% loss resolution vs. <code>blip</code>'s 0.5%/0.25% UDP STUN.</li>
+    </ul>
   </div>
 
   <footer>
@@ -1289,33 +1642,43 @@ function deltaCls(delta) {{
 
 function render() {{
   if (!RELEASES.length) {{
-    document.getElementById('releaseMeta').textContent = 'No public benchmark entries published yet.';
+    document.getElementById('releaseMeta').textContent = 'Awaiting next GitHub Actions CI release benchmark run.';
+    document.getElementById('scorecard').innerHTML = '';
+    document.getElementById('remarkWrap').innerHTML = '<div class="remark-box">Public benchmark records are populated exclusively from GitHub Actions CI release runs (comparing shipped versions such as v0.10.2 vs v0.11.0).</div>';
+    document.getElementById('stage1Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 1 run.</td></tr>';
+    document.getElementById('stage2Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 2 run.</td></tr>';
+    document.getElementById('stage3Body').innerHTML = '<tr><td colspan="10" style="color:var(--muted)">Awaiting CI Stage 3 run.</td></tr>';
+    document.getElementById('ledgerBody').innerHTML = '<tr><td colspan="8" style="color:var(--muted)">No CI release entries published yet.</td></tr>';
     return;
   }}
   const r = RELEASES[curIdx];
+  const ciLink = r.ci_run_url ? ` · <a href="${{r.ci_run_url}}" target="_blank" rel="noopener">GitHub Actions Run ↗</a>` : '';
   document.getElementById('releaseMeta').innerHTML =
-    `Release <b>v${{r.blip_version}}</b> (${{r.git_sha}}) · Methodology <b>${{r.methodology_version || '--'}}</b> · ${{r.env_label}} (${{r.os}}) · ${{r.date}}`;
+    `Release <b>v${{r.blip_version}}</b> (${{r.git_sha}}) · Methodology <b>${{r.methodology_version || '--'}}</b> · ${{r.env_label}} (${{r.os}}) · ${{r.date}}${{ciLink}}`;
 
-  const lab = r.lab;
-  const field = r.field_summary || [];
-  const blip = field.find(x => x.tool === 'blip') || {{}};
-  const labPass = lab ? `${{lab.passed}}/${{lab.total}}` : '--';
-  const labCls = lab ? (lab.all_passed ? 'good' : 'warn') : 'info';
-  const gatePass = r.regression_gate ? r.regression_gate.passed : (lab ? lab.all_passed : true);
+  const s1 = r.stage1 || r.lab;
+  const s2 = r.stage2;
+  const s3 = r.stage3 || r.field_summary || [];
+  const blip = s3.find(x => x.tool === 'blip') || {{}};
+  const s1Pass = s1 ? `${{s1.passed}}/${{s1.total}}` : '--';
+  const s1Cls = s1 ? (s1.all_passed ? 'good' : 'warn') : 'info';
+  const s2Pass = s2 ? `${{s2.passed}}/${{s2.total}}` : '--';
+  const s2Cls = s2 ? (s2.all_passed ? 'good' : 'warn') : 'info';
+  const gatePass = r.regression_gate ? r.regression_gate.passed : (s1 ? s1.all_passed : true);
 
   document.getElementById('scorecard').innerHTML = `
-    <div class="card"><div class="kpi-lbl">Ground-Truth Lab</div><div class="kpi-val">${{labPass}}</div><div class="kpi-sub">${{pill(lab && lab.all_passed ? 'ALL PASS' : (lab ? 'NEEDS WORK' : 'NO LAB DATA'), labCls)}} Deterministic suite</div></div>
-    <div class="card"><div class="kpi-lbl">Field Download</div><div class="kpi-val" style="color:var(--good)">${{fmt(blip.down_mbps, 2, ' Mbps')}}</div><div class="kpi-sub">vs ${{r.ref_tool || 'ref'}}: ${{pill(blip.down_delta || '--', deltaCls(blip.down_delta))}}</div></div>
-    <div class="card"><div class="kpi-lbl">Field Upload</div><div class="kpi-val" style="color:var(--up)">${{fmt(blip.up_mbps, 2, ' Mbps')}}</div><div class="kpi-sub">vs ${{r.ref_tool || 'ref'}}: ${{pill(blip.up_delta || '--', deltaCls(blip.up_delta))}}</div></div>
+    <div class="card"><div class="kpi-lbl">Stage 1 · Synthetic</div><div class="kpi-val">${{s1Pass}}</div><div class="kpi-sub">${{pill(s1 && s1.all_passed ? 'ALL PASS' : (s1 ? 'NEEDS WORK' : 'PENDING'), s1Cls)}} Simulator suite</div></div>
+    <div class="card"><div class="kpi-lbl">Stage 2 · Kernel Netem</div><div class="kpi-val">${{s2Pass}}</div><div class="kpi-sub">${{pill(s2 && s2.all_passed ? 'ALL PASS' : (s2 ? 'NEEDS WORK' : 'PENDING'), s2Cls)}} vs iperf3 &amp; irtt</div></div>
+    <div class="card"><div class="kpi-lbl">Stage 3 · CI Throughput</div><div class="kpi-val" style="color:var(--good)">${{fmt(blip.down_mbps, 0)}} / ${{fmt(blip.up_mbps, 0)}}</div><div class="kpi-sub">Mbps vs ${{r.ref_tool || 'ref'}}: ${{pill(blip.down_delta || '--', deltaCls(blip.down_delta))}} ${{pill(blip.up_delta || '--', deltaCls(blip.up_delta))}}</div></div>
     <div class="card"><div class="kpi-lbl">Footprint &amp; Gate</div><div class="kpi-val" style="color:var(--accent)">${{fmt(blip.peak_rss_mb, 1, ' MB')}}</div><div class="kpi-sub">CPU ${{fmt(blip.cpu_pct, 1, '%')}} · ${{pill(gatePass ? 'NO REGRESSION' : 'REGRESSION', gatePass ? 'good' : 'bad')}}</div></div>
   `;
 
   document.getElementById('remarkWrap').innerHTML = r.remarks
-    ? `<div class="remark-box"><b>Engine Notes (v${{r.blip_version}}):</b> ${{r.remarks}}</div>`
+    ? `<div class="remark-box"><b>Release Notes (v${{r.blip_version}}):</b> ${{r.remarks}}</div>`
     : '';
 
-  document.getElementById('labBody').innerHTML = lab && lab.profiles && lab.profiles.length
-    ? lab.profiles.map(p => `
+  document.getElementById('stage1Body').innerHTML = s1 && s1.profiles && s1.profiles.length
+    ? s1.profiles.map(p => `
       <tr>
         <td><b>${{p.profile}}</b><div style="font-size:11px;color:var(--muted)">${{p.description}}</div></td>
         <td>${{p.expected.down_mbps}} → <b>${{fmt(p.measured.down_mbps, 1)}}</b> (${{p.errors.down_pct >= 0 ? '+' : ''}}${{p.errors.down_pct}}%)</td>
@@ -1325,10 +1688,28 @@ function render() {{
         <td><b>${{p.measured.blip_score || '--'}}</b> <span style="color:var(--muted)">(exp ${{p.expected.expected_grade || '--'}})</span></td>
         <td>${{pill(p.pass ? 'PASS' : 'FAIL', p.pass ? 'good' : 'bad')}}</td>
       </tr>`).join('')
-    : '<tr><td colspan="7" style="color:var(--muted)">No Tier-1 lab data attached to this release entry.</td></tr>';
+    : '<tr><td colspan="7" style="color:var(--muted)">No Stage 1 data attached to this release entry.</td></tr>';
 
-  document.getElementById('fieldBody').innerHTML = field.length
-    ? field.map(x => `
+  document.getElementById('stage2Body').innerHTML = s2 && s2.profiles && s2.profiles.length
+    ? s2.profiles.map(p => {{
+      const kc = p.kernel_config || {{}};
+      const gt = p.ground_truth || {{}};
+      const b = p.blip || {{}};
+      return `
+      <tr>
+        <td><b>${{p.profile}}</b><div style="font-size:11px;color:var(--muted)">${{p.description}}</div></td>
+        <td><code>${{kc.qdisc || '--'}}</code>${{kc.loss_pct ? ` · ${{kc.loss_pct}}% loss` : ''}}</td>
+        <td>${{fmt(gt.iperf3_down_mbps, 1)}} / ${{fmt(gt.iperf3_up_mbps, 1)}} Mbps</td>
+        <td><b>${{fmt(b.down_mbps, 1)}} / ${{fmt(b.up_mbps, 1)}} Mbps</b></td>
+        <td>${{fmt(b.ping_ms, 1)}} ms · +${{fmt(b.down_bloat_ms, 0)}}/+${{fmt(b.up_bloat_ms, 0)}} ms (${{b.blip_score || '--'}})</td>
+        <td>${{fmt(b.packet_loss_pct, 1, '%')}} (${{b.loss_source || '--'}})</td>
+        <td>${{pill(p.pass ? 'PASS' : 'FAIL', p.pass ? 'good' : 'bad')}}</td>
+      </tr>`;
+    }}).join('')
+    : '<tr><td colspan="7" style="color:var(--muted)">No Stage 2 Linux kernel emulation data attached to this release entry.</td></tr>';
+
+  document.getElementById('stage3Body').innerHTML = s3.length
+    ? s3.map(x => `
       <tr>
         <td><b>${{x.tool}}</b></td>
         <td>${{x.streams || '--'}}</td>
@@ -1341,20 +1722,24 @@ function render() {{
         <td><b>${{x.blip_score || '--'}}</b></td>
         <td>${{fmt(x.cpu_pct, 1, '%')}} / ${{fmt(x.peak_rss_mb, 1, ' MB')}}</td>
       </tr>`).join('')
-    : '<tr><td colspan="10" style="color:var(--muted)">No field benchmark runs attached to this release entry.</td></tr>';
+    : '<tr><td colspan="10" style="color:var(--muted)">No Stage 3 comparison runs attached to this release entry.</td></tr>';
 
   document.getElementById('ledgerBody').innerHTML = RELEASES.slice().reverse().map((row, revI) => {{
     const idx = RELEASES.length - 1 - revI;
-    const fb = (row.field_summary || []).find(x => x.tool === 'blip') || {{}};
-    const lp = row.lab ? `${{row.lab.passed}}/${{row.lab.total}}` : '--';
-    const gp = row.regression_gate ? row.regression_gate.passed : (row.lab ? row.lab.all_passed : true);
+    const rs3 = row.stage3 || row.field_summary || [];
+    const fb = rs3.find(x => x.tool === 'blip') || {{}};
+    const rs1 = row.stage1 || row.lab;
+    const rs2 = row.stage2;
+    const lp1 = rs1 ? `${{rs1.passed}}/${{rs1.total}}` : '--';
+    const lp2 = rs2 ? `${{rs2.passed}}/${{rs2.total}}` : '--';
+    const gp = row.regression_gate ? row.regression_gate.passed : (rs1 ? rs1.all_passed : true);
     return `<tr style="cursor:pointer;${{idx===curIdx?'background:#1a2332':''}}" data-i="${{idx}}">
       <td><b>v${{row.blip_version}}</b> <span style="color:var(--muted)">(${{row.git_sha}})</span></td>
       <td>${{row.methodology_version || '--'}}</td>
       <td>${{row.env_label}}</td>
-      <td>${{pill(lp, row.lab && row.lab.all_passed ? 'good' : 'warn')}}</td>
-      <td>${{fb.down_delta || '--'}}</td>
-      <td>${{fb.up_delta || '--'}}</td>
+      <td>${{pill(lp1, rs1 && rs1.all_passed ? 'good' : 'warn')}}</td>
+      <td>${{pill(lp2, rs2 ? (rs2.all_passed ? 'good' : 'warn') : 'info')}}</td>
+      <td>${{fb.down_delta || '--'}} / ${{fb.up_delta || '--'}}</td>
       <td>${{pill(gp ? 'PASS' : 'FAIL', gp ? 'good' : 'bad')}}</td>
       <td style="max-width:340px">${{row.remarks || '--'}}</td>
     </tr>`;
@@ -1398,8 +1783,10 @@ def main() -> int:
     parser.add_argument("--shuffle", action="store_true", default=None, help="Randomize tool order per round (default when rounds >= 2)")
     parser.add_argument("--no-shuffle", dest="shuffle", action="store_false", help="Keep fixed tool order across rounds")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed for --shuffle (default: 42)")
-    parser.add_argument("--lab-json", type=Path, default=None, help="Attach Tier-1 lab_bench.py JSON output to this session")
-    parser.add_argument("--assert-no-regression", action="store_true", help="Exit non-zero if blip regresses vs baseline/lab")
+    parser.add_argument("--stage1-json", "--lab-json", dest="stage1_json", type=Path, default=None, help="Attach Stage 1 stage1_synthetic.py JSON output")
+    parser.add_argument("--stage2-json", type=Path, default=None, help="Attach Stage 2 stage2_netem.py JSON output")
+    parser.add_argument("--ci-run-url", default=None, help="Optional GitHub Actions run URL for public ledger attribution")
+    parser.add_argument("--assert-no-regression", action="store_true", help="Exit non-zero if blip regresses vs baseline/stage1/stage2")
     parser.add_argument("--max-regression-pct", type=float, default=8.0, help="Allowed regression tolerance pct (default: 8.0)")
     parser.add_argument("--tag", default="", help="Environment tag (e.g. 'home-fiber-1g', 'vpn')")
     parser.add_argument("--notes", default="", help="Free-form notes (issue/fix/result remarks)")
@@ -1423,12 +1810,18 @@ def main() -> int:
             print(f"Saved public HTML dashboard -> {pub_html}")
         return 0
 
-    lab_report: dict[str, Any] | None = None
-    if args.lab_json:
-        if not args.lab_json.exists():
-            print(f"Lab JSON not found: {args.lab_json}", file=sys.stderr)
+    stage1_report: dict[str, Any] | None = None
+    if args.stage1_json:
+        if not args.stage1_json.exists():
+            print(f"Stage 1 JSON not found: {args.stage1_json}", file=sys.stderr)
             return 2
-        lab_report = json.loads(args.lab_json.read_text(encoding="utf-8"))
+        stage1_report = json.loads(args.stage1_json.read_text(encoding="utf-8"))
+    stage2_report: dict[str, Any] | None = None
+    if args.stage2_json:
+        if not args.stage2_json.exists():
+            print(f"Stage 2 JSON not found: {args.stage2_json}", file=sys.stderr)
+            return 2
+        stage2_report = json.loads(args.stage2_json.read_text(encoding="utf-8"))
 
     requested = [t.strip() for t in args.tools.split(",") if t.strip()]
     available: list[tuple[str, str]] = []
@@ -1487,7 +1880,9 @@ def main() -> int:
     ref_tool = next((t for t in REF_PRIORITY if tool_runs.get(t)), None)
     summary_rows, md_table, term_table, noise_info = build_summary_table(tool_runs, ref_tool)
     total_down_mb, total_up_mb, total_mb = compute_total_data_mb(tool_runs)
-    reg_gate = evaluate_regression_gate(summary_rows, ref_tool, lab_report, args.max_regression_pct)
+    reg_gate = evaluate_regression_gate(
+        summary_rows, ref_tool, stage1_report, args.max_regression_pct, stage2_report
+    )
 
     blip_meta = tool_runs.get("blip", [{}])[-1] if tool_runs.get("blip") else {}
     methodology_ver = args.methodology_version or blip_meta.get("methodology_version") or "M2"
@@ -1522,7 +1917,8 @@ def main() -> int:
         "ref_tool": ref_tool,
         "noise": noise_info,
         "regression_gate": reg_gate,
-        "lab": lab_report,
+        "stage1": stage1_report,
+        "stage2": stage2_report,
         "summary": summary_rows,
         "raw": tool_runs,
     }
@@ -1579,7 +1975,15 @@ def main() -> int:
 
     if args.publish:
         env_label = args.env_label or args.tag or f"{platform.system()} Field"
-        pub_entry = sanitize_public_entry(record, env_label, args.notes, methodology_ver, lab_report)
+        pub_entry = sanitize_public_entry(
+            record,
+            env_label,
+            args.notes,
+            methodology_ver,
+            stage1_report,
+            stage2_report=stage2_report,
+            ci_run_url=args.ci_run_url,
+        )
         upsert_public_ledger(args.public_json, pub_entry)
         pub_html = generate_public_dashboard(args.public_json, args.public_html)
         print(f"Published sanitized entry -> {args.public_json}")

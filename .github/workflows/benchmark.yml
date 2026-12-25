@@ -1,4 +1,4 @@
-name: Benchmark (Tier-1 Lab & Tier-2 Field)
+name: blip-bench (3-Stage Benchmark Suite)
 
 on:
   pull_request:
@@ -7,26 +7,31 @@ on:
       - 'src/engine.rs'
       - 'src/bufferbloat.rs'
       - 'src/servers.rs'
-      - 'scripts/lab_bench.py'
+      - 'blip-bench/**'
   workflow_dispatch:
     inputs:
       rounds:
-        description: 'Number of shuffled interleaved rounds for Tier-2 field benchmark'
+        description: 'Number of shuffled rounds for Stage 3 Real-World Comparison'
         required: false
-        default: '3'
+        default: '2'
         type: string
-      tag:
-        description: 'Tag label for the benchmark report'
+      baseline_tag:
+        description: 'Previous shipped release tag to compare against (e.g. v0.10.2)'
         required: false
-        default: 'gh-actions-ubuntu'
+        default: 'v0.10.2'
+        type: string
+      baseline_methodology:
+        description: 'Methodology version of baseline release (e.g. M2)'
+        required: false
+        default: 'M2'
         type: string
 
 permissions:
   contents: read
 
 jobs:
-  synthetic-lab:
-    name: Tier-1 Synthetic Ground-Truth Lab
+  stage1-synthetic:
+    name: Stage 1 · Synthetic Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,18 +39,40 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build blip (release)
         run: cargo build --release
-      - name: Run Tier-1 Synthetic Ground-Truth Lab (hard gate)
-        run: |
-          python3 scripts/lab_bench.py --assert --json-out /tmp/lab-ci.json
-      - name: Upload lab report artifact
+      - name: Run Stage 1 · Synthetic Test (hard PR gate)
+        run: python3 blip-bench/stage1_synthetic.py --assert --json-out /tmp/stage1.json
+      - name: Upload Stage 1 report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: blip-tier1-lab
-          path: /tmp/lab-ci.json
+          name: blip-stage1-synthetic
+          path: /tmp/stage1.json
 
-  field-benchmark:
-    name: Tier-2 Datacenter Multi-CLI Benchmark
+  stage2-netem:
+    name: Stage 2 · Kernel Emulation (tc netem vs iperf3 & irtt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux tc, iperf3, ethtool, and optional irtt
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 iperf3 ethtool
+          sudo apt-get install -y -qq irtt || true
+      - name: Build blip (release)
+        run: cargo build --release
+      - name: Run Stage 2 · Kernel Emulation (hard PR gate)
+        run: sudo python3 blip-bench/stage2_netem.py --assert --json-out /tmp/stage2.json
+      - name: Upload Stage 2 report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blip-stage2-netem
+          path: /tmp/stage2.json
+
+  release-benchmark:
+    name: Stage 1 + 2 + 3 · Shipped Version Release Comparison (CI Ledger)
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -53,8 +80,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Ookla speedtest CLI
+      - name: Install Stage 2 kernel tools & Ookla speedtest CLI
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 iperf3 ethtool
+          sudo apt-get install -y -qq irtt || true
           TMP_TGZ="$(mktemp)"
           trap 'rm -f "$TMP_TGZ"' EXIT
           curl --proto '=https' --tlsv1.2 -fsSL \
@@ -64,28 +94,79 @@ jobs:
           sudo tar -xzf "$TMP_TGZ" -C /usr/local/bin speedtest
           speedtest --version
 
-      - name: Install optional Cloudflare & M-Lab CLIs (best-effort)
+      - name: Install optional Cloudflare, M-Lab, LibreSpeed & Go CLIs (best-effort)
         continue-on-error: true
         run: |
           cargo install cfspeedtest --locked || true
+          cargo install cloudflare-speed-cli --locked || true
           go install github.com/m-lab/ndt7-client-go/cmd/ndt7-client@latest || true
+          go install github.com/showwin/speedtest-go@latest || true
+          go install github.com/librespeed/speedtest-cli@latest || true
+          [ -x "$HOME/go/bin/speedtest-cli" ] && ln -sf "$HOME/go/bin/speedtest-cli" "$HOME/go/bin/librespeed-cli" || true
           echo "$HOME/go/bin" >> "$GITHUB_PATH"
 
-      - name: Build blip (release)
+      - name: Download baseline shipped release binary
+        env:
+          BASE_TAG: ${{ inputs.baseline_tag }}
+        run: |
+          mkdir -p /tmp/base-blip
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/picogeeks/blip/releases/download/${BASE_TAG}/blip-linux-x86_64" \
+            -o /tmp/base-blip/blip
+          chmod +x /tmp/base-blip/blip
+          /tmp/base-blip/blip --version
+
+      - name: Build candidate blip (release)
         run: cargo build --release
 
-      - name: Run Tier-1 Lab + Tier-2 Multi-CLI Benchmark
+      - name: Run Stage 1 & Stage 2 on baseline and candidate
+        run: |
+          python3 blip-bench/stage1_synthetic.py --blip-bin /tmp/base-blip/blip --json-out /tmp/base-stage1.json || true
+          sudo python3 blip-bench/stage2_netem.py --blip-bin /tmp/base-blip/blip --json-out /tmp/base-stage2.json || true
+          python3 blip-bench/stage1_synthetic.py --assert --json-out /tmp/new-stage1.json
+          sudo python3 blip-bench/stage2_netem.py --assert --json-out /tmp/new-stage2.json
+
+      - name: Run Stage 3 · Shuffled Multi-CLI Datacenter Comparison
         env:
           BENCH_ROUNDS: ${{ inputs.rounds }}
-          BENCH_TAG: ${{ inputs.tag }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          python3 scripts/lab_bench.py --assert --json-out /tmp/lab-field.json
-          python3 scripts/benchmark.py \
+          python3 blip-bench/stage3_field.py \
             --rounds "${BENCH_ROUNDS}" \
             --shuffle \
-            --tools blip,speedtest,cfspeedtest,ndt7-client,librespeed-cli \
-            --lab-json /tmp/lab-field.json \
-            --tag "${BENCH_TAG}"
+            --baseline-bin /tmp/base-blip/blip \
+            --stage1-json /tmp/new-stage1.json \
+            --stage2-json /tmp/new-stage2.json \
+            --ci-run-url "${CI_RUN_URL}" \
+            --tools blip,speedtest,speedtest-go,cfspeedtest,cloudflare-speed-cli,ndt7-client,librespeed-cli \
+            --out /tmp/stage3.jsonl \
+            --tag "gh-actions-ubuntu"
+
+      - name: Assemble CI-only public releases.json (baseline vs candidate)
+        env:
+          BASE_TAG: ${{ inputs.baseline_tag }}
+          BASE_M: ${{ inputs.baseline_methodology }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          BASE_VER="${BASE_TAG#v}"
+          NEW_VER="$(./target/release/blip --version | awk '{print $2}' | sed 's/^v//')"
+          python3 blip-bench/publish_ci_ledger.py \
+            --stage3-jsonl /tmp/stage3.jsonl \
+            --base-version "${BASE_VER}" \
+            --base-methodology "${BASE_M}" \
+            --base-sha "${BASE_TAG}" \
+            --base-stage1 /tmp/base-stage1.json \
+            --base-stage2 /tmp/base-stage2.json \
+            --base-remarks "Shipped baseline ${BASE_TAG} (${BASE_M}) evaluated on GitHub Actions Ubuntu x86_64 across all 3 stages." \
+            --new-version "${NEW_VER}" \
+            --new-methodology "M3" \
+            --new-stage1 /tmp/new-stage1.json \
+            --new-stage2 /tmp/new-stage2.json \
+            --new-remarks "v${NEW_VER} (M3): Server-ACK OLS upload, 6-worker fixed-cadence loaded latency, RFC 5389 UDP STUN idle/loaded packet loss, native Windows IcmpSendEcho, Multi-Gigabit Stage A (up to 16 streams / 250 MB chunks / 1 MB buffers), --fastest picker, and --plan Saturation Guard." \
+            --env-label "GitHub Actions · Ubuntu x86_64" \
+            --ci-run-url "${CI_RUN_URL}" \
+            --out-json /tmp/releases.json \
+            --out-html /tmp/index.html
 
       - name: Publish summary table
         if: always()
@@ -96,12 +177,18 @@ jobs:
             echo "No benchmark report generated." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload benchmark artifacts
+      - name: Upload CI benchmark & public ledger artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: blip-tier2-benchmark
+          name: blip-release-benchmark
           path: |
+            /tmp/releases.json
+            /tmp/index.html
+            /tmp/base-stage1.json
+            /tmp/base-stage2.json
+            /tmp/new-stage1.json
+            /tmp/new-stage2.json
+            /tmp/stage3.jsonl
             benchmarks/latest.md
             benchmarks/report.html
-            /tmp/lab-field.json
