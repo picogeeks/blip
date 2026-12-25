@@ -815,7 +815,8 @@ fn test_adaptive_target_streams_and_steady_state_mbps() {
     use crate::engine::{adaptive_target_streams, compute_steady_state_mbps};
 
     assert_eq!(adaptive_target_streams(1.5), 2);
-    assert_eq!(adaptive_target_streams(10.0), 2);
+    assert_eq!(adaptive_target_streams(7.9), 2);
+    assert_eq!(adaptive_target_streams(10.0), 4);
     assert_eq!(adaptive_target_streams(20.0), 4);
     assert_eq!(adaptive_target_streams(150.0), 6);
     assert_eq!(adaptive_target_streams(750.0), 8);

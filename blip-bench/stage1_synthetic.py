@@ -376,7 +376,7 @@ def make_handler(state: LabServerState):
                             pass
 
                     # Simulate initial RTT (TTFB) before first payload byte
-                    time.sleep(state.profile.idle_rtt_ms / 1000.0)
+                    precise_sleep(state.profile.idle_rtt_ms / 1000.0)
                     hdr = (
                         f"HTTP/1.1 200 OK\r\n"
                         f"Content-Type: application/octet-stream\r\n"
@@ -428,20 +428,20 @@ def make_handler(state: LabServerState):
 
                         while received < content_length and not state.stop_event.is_set():
                             want = min(slice_size, content_length - received)
-                            if not state.ul_bucket.consume(want, state.stop_event):
-                                return
                             try:
                                 data = sock.recv(want)
                             except (socket.timeout, OSError):
                                 return
                             if not data:
                                 return
+                            if not state.ul_bucket.consume(len(data), state.stop_event):
+                                return
                             received += len(data)
                     finally:
                         state.ul_bucket.leave_stream()
 
                     # Simulate 1 RTT response propagation before returning 200 OK
-                    time.sleep(state.profile.idle_rtt_ms / 1000.0)
+                    precise_sleep(state.profile.idle_rtt_ms / 1000.0)
                     conn_val = "keep-alive" if keep_alive else "close"
                     resp = (
                         f"HTTP/1.1 200 OK\r\n"

@@ -1340,9 +1340,9 @@ impl SpeedTestRunner {
                         break;
                     }
                     let mut target_chunk = chunk_cfg.load(Ordering::Relaxed).max(min_chunk);
-                    // Stagger odd workers' very first chunk by half so parallel streams interleave
-                    // smoothly instead of completing POSTs in synchronized convoy waves.
-                    if first_req && worker_idx % 2 == 1 && target_chunk >= min_chunk * 2 {
+                    // Stagger odd workers' very first chunk by half (down to 64 KB on slow links)
+                    // so parallel streams interleave smoothly instead of convoy waves.
+                    if first_req && worker_idx % 2 == 1 && target_chunk >= 128_000 {
                         target_chunk /= 2;
                     }
                     first_req = false;
@@ -1668,7 +1668,7 @@ pub fn adaptive_target_streams(mbps: f64) -> usize {
         8
     } else if mbps >= 100.0 {
         6
-    } else if mbps >= 15.0 {
+    } else if mbps >= 8.0 {
         4
     } else {
         2
@@ -3138,7 +3138,7 @@ fn measure_icmp_loss(host: &str, count: u32, cancel: &AtomicBool) -> Option<f64>
         let mut cmd = Command::new("ping");
         cmd.args(["-n", &count_str, "-w", "1000", host]);
         let (stdout, stderr) = run_command_cancellable(&mut cmd, cancel, None)?;
-        return parse_icmp_packet_loss(&stdout).or_else(|| parse_icmp_packet_loss(&stderr));
+        parse_icmp_packet_loss(&stdout).or_else(|| parse_icmp_packet_loss(&stderr))
     }
     #[cfg(not(target_os = "windows"))]
     {
