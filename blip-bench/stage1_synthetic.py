@@ -46,15 +46,23 @@ def configure_stdio_utf8() -> None:
 
 
 def precise_sleep(seconds: float) -> None:
-    """Sleep with sub-millisecond accuracy despite OS timer coalescing (macOS/Windows)."""
+    """Sleep accurately without starving other server threads on the Python GIL.
+
+    Linux hrtimers already wake with sub-millisecond precision via `time.sleep`.
+    macOS/Windows coalesce short sleeps, so we sleep coarsely and yield the GIL
+    (`time.sleep(0)`) during the final few milliseconds instead of busy-spinning.
+    """
     if seconds <= 0.0:
         return
+    if platform.system() == "Linux":
+        time.sleep(seconds)
+        return
     deadline = time.perf_counter() + seconds
-    coarse = seconds - 0.015
+    coarse = seconds - 0.012
     if coarse > 0.0:
         time.sleep(coarse)
     while time.perf_counter() < deadline:
-        pass
+        time.sleep(0)
 
 
 @dataclass(frozen=True)
