@@ -415,9 +415,11 @@ def make_handler(state: LabServerState):
 
                 elif method == "POST":
                     content_length = int(headers.get("content-length", "0") or "0")
-                    # Limit server recv buffer on slow links to avoid huge loopback kernel buffering
+                    # Keep server SO_RCVBUF >= 128 KB (>= 2x Linux 65 KB loopback MTU) so the
+                    # kernel never advertises a Zero-Window / Silly Window Syndrome 200 ms stall
+                    # on slow 2 Mbps links while still capping huge loopback buffering.
                     try:
-                        rcv_buf = int(max(16_384, min(262_144, state.ul_bucket.rate_bps * 0.05)))
+                        rcv_buf = int(max(131_072, min(262_144, state.ul_bucket.rate_bps * 0.05)))
                         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcv_buf)
                     except OSError:
                         pass
