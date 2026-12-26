@@ -35,6 +35,8 @@ For the exact mathematical formulas and algorithms `blip` runs, see [`docs/metho
   `blip`'s plain-English rating (`Good` / `Fair` / `Poor`) for real-world workloads (**Web / 4K**, **Calls**, **Gaming**, **SSH / RDP**), highlighting the exact metric holding a category back.
 - **Gateway Diagnosis (`Local` vs. `Upstream` vs. `Mixed`):**
   In bufferbloat soak mode (`--bufferbloat` / `[B]`), `blip` pings your local router (default gateway) at the same time as the internet test server. Comparing the two helps isolate whether lag is happening inside your Wi-Fi/router (**Local**) or past your router on the modem/ISP (**Upstream**).
+- **Saturation Guard (`--plan DOWN[/UP]`):**
+  A confidence check verifying that your transfer actually saturated the link (reaching `>= 75%` of your ISP plan speed with a `>= 2.5s` steady window and settled TCP plateau) so a Wi-Fi-bottlenecked test doesn't earn an artificially optimistic `A+` bufferbloat grade.
 - **SQM / CAKE / `fq_codel`:**
   *Smart Queue Management* algorithms (available in OpenWrt, UniFi, OPNsense, and modern routers) that keep packet queues tiny and prioritize interactive traffic so bulk downloads don't cause bufferbloat.
 - **RPM (Round-trips Per Minute — IETF Responsiveness):**
@@ -48,18 +50,18 @@ For the exact mathematical formulas and algorithms `blip` runs, see [`docs/metho
   The internet's phonebook — translates a hostname like `speed.cloudflare.com` into an IP address. **DoH** (DNS over HTTPS) and **DoT** (DNS over TLS) are encrypted versions of DNS. Slow DNS makes websites feel sluggish even on gigabit fiber.
 - **TCP & TCP Slow Start:**
   *Transmission Control Protocol* — the reliable transport layer underneath most web traffic. New TCP connections start sending slowly and ramp up ("slow start") until they find the link's limit. That's why `blip` discards the initial warmup window before scoring steady-state throughput.
-- **UDP:**
-  *User Datagram Protocol* — lightweight, connectionless packets with no built-in retransmission (used for voice/video calls, gaming, WireGuard VPNs, QUIC/HTTP3, and telecom capacity tests like IETF RFC 9097).
+- **UDP & STUN (RFC 5389):**
+  *User Datagram Protocol* — lightweight, connectionless packets with no built-in retransmission (used for voice/video calls, gaming, WireGuard VPNs, QUIC/HTTP3, and telecom capacity tests like IETF RFC 9097). On Cloudflare endpoints, `blip` sends pure-Rust RFC 5389 UDP STUN Binding probes (`200` / `400` idle packets plus background loaded UDP probes) to measure real data-plane packet loss.
 - **TLS (`TLS 1.3`, `rustls`, CA Certificates):**
   *Transport Layer Security* — encrypts traffic between client and server (`HTTPS`). `blip` bundles `rustls` + root **CA** (Certificate Authority) certificates directly inside the binary so it works identically across OSes without system OpenSSL.
 - **HTTP Keep-Alive & TTFB (Time to First Byte):**
   **Keep-Alive** reuses an already-open TCP/TLS connection across requests so ping measurements reflect pure network round-trip time instead of setup overhead. **TTFB** is how long a server takes to send back the very first byte after receiving a request.
 - **Connection Waterfall:**
   Breaking a fresh connection's total setup time into its 4 sequential stages: **DNS Lookup → TCP Handshake → TLS Handshake → TTFB**. Helps pinpoint whether slowness is DNS, routing, encryption/proxy, or server processing. *(Planned on the `blip` roadmap.)*
-- **ICMP (`ping`):**
-  *Internet Control Message Protocol* — the low-level diagnostic protocol used by the OS `ping` utility. `blip` uses ICMP probes for accurate packet loss measurement, falling back to HTTP probes when firewalls block ICMP.
+- **ICMP (`ping` / Win32 `IcmpSendEcho`):**
+  *Internet Control Message Protocol* — the low-level diagnostic protocol used by `ping`. `blip` automatically falls back to OS ICMP (native Win32 `IcmpSendEcho` on Windows, `ping` on Unix for `50`/`100` probes) when UDP STUN isn't available or blocked, and finally to HTTP probe loss.
 - **Multi-Stream Concurrency:**
-  Opening several parallel HTTP/TLS streams (e.g., 2 to 8) to saturate fast connections (`100 Mbps`–`10 Gbps+`) that a single TCP window cannot fill on its own.
+  Opening several parallel HTTP/TLS streams (e.g., `2` to `16`) to saturate fast connections (`100 Mbps`–`10+ Gbps`) that a single TCP window cannot fill on its own.
 
 ---
 

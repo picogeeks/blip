@@ -26,6 +26,8 @@
    cargo test
    cargo clippy --all-targets -- -D warnings
    cargo build --release
+   cargo publish --dry-run --locked
+   python3 blip-bench/stage1_synthetic.py --assert
    python3 scripts/verify_release.py --live
    ./target/release/blip --doctor --offline --no-color
    ./target/release/blip --json --no-save
