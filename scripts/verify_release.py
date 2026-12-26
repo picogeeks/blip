@@ -18,6 +18,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import socketserver
 import stat
@@ -154,6 +155,94 @@ class Verifier:
             msg = f" — {detail}" if detail else ""
             print(f"  [FAIL] {name}{msg}", file=sys.stderr)
 
+    def check_version_and_doc_parity(self, installed_ver: str) -> None:
+        """Ensure manifests, README examples, methodology version, and benchmark dashboard stay in sync."""
+        cargo_toml = REPO_ROOT / "Cargo.toml"
+        if not cargo_toml.exists():
+            return
+        print("\n=== 0. Version & Doc Parity ===")
+        cargo_text = cargo_toml.read_text(encoding="utf-8")
+        m_cargo = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_text)
+        cargo_ver = m_cargo.group(1) if m_cargo else ""
+        self.check(
+            f"Cargo.toml version ({cargo_ver}) matches binary --version ({installed_ver})",
+            bool(cargo_ver) and cargo_ver == installed_ver,
+            f"Cargo.toml={cargo_ver!r}, binary={installed_ver!r}",
+        )
+
+        pyproject = REPO_ROOT / "pyproject.toml"
+        if pyproject.exists():
+            m_py = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
+            py_ver = m_py.group(1) if m_py else ""
+            self.check(
+                f"pyproject.toml version matches {cargo_ver}",
+                py_ver == cargo_ver,
+                f"got {py_ver!r}",
+            )
+
+        npm_pkg = REPO_ROOT / "npm" / "blip" / "package.json"
+        if npm_pkg.exists():
+            pkg = json.loads(npm_pkg.read_text(encoding="utf-8"))
+            opt_deps = pkg.get("optionalDependencies") or {}
+            bad_opts = {k: v for k, v in opt_deps.items() if v != cargo_ver}
+            self.check(
+                f"npm/blip/package.json version & optionalDependencies match {cargo_ver}",
+                pkg.get("version") == cargo_ver and not bad_opts,
+                f"version={pkg.get('version')!r}, mismatched optionalDeps={bad_opts}",
+            )
+
+        changelog = REPO_ROOT / "CHANGELOG.md"
+        if changelog.exists():
+            m_cl = re.search(r"(?m)^## \[v([^\]]+)\]", changelog.read_text(encoding="utf-8"))
+            cl_ver = m_cl.group(1) if m_cl else ""
+            self.check(
+                f"CHANGELOG.md top release heading matches v{cargo_ver}",
+                cl_ver == cargo_ver,
+                f"top heading is v{cl_ver!r}",
+            )
+
+        readme = REPO_ROOT / "README.md"
+        if readme.exists():
+            readme_text = readme.read_text(encoding="utf-8")
+            sh_pins = re.findall(r"BLIP_VERSION=v([0-9]+\.[0-9]+\.[0-9]+)", readme_text)
+            ps_pins = re.findall(r'\$env:BLIP_VERSION\s*=\s*"v([0-9]+\.[0-9]+\.[0-9]+)"', readme_text)
+            json_vers = re.findall(r'"version":\s*"([0-9]+\.[0-9]+\.[0-9]+)"', readme_text)
+            all_pins = sh_pins + ps_pins + json_vers
+            mismatched = [v for v in all_pins if v != cargo_ver]
+            self.check(
+                f"README.md pinned install & JSON version examples match {cargo_ver}",
+                bool(sh_pins) and bool(ps_pins) and bool(json_vers) and not mismatched,
+                f"sh={sh_pins}, ps={ps_pins}, json={json_vers}",
+            )
+
+        constants_rs = REPO_ROOT / "src" / "constants.rs"
+        methodology_md = REPO_ROOT / "docs" / "methodology.md"
+        if constants_rs.exists() and methodology_md.exists():
+            m_const = re.search(r'METHODOLOGY_VERSION:\s*&str\s*=\s*"([^"]+)"', constants_rs.read_text(encoding="utf-8"))
+            m_doc = re.search(r"Current Methodology Version:\*\*\s*`([^`]+)`", methodology_md.read_text(encoding="utf-8"))
+            const_meth = m_const.group(1) if m_const else ""
+            doc_meth = m_doc.group(1) if m_doc else ""
+            self.check(
+                f"docs/methodology.md matches METHODOLOGY_VERSION ({const_meth})",
+                bool(const_meth) and const_meth == doc_meth,
+                f"constants.rs={const_meth!r}, docs/methodology.md={doc_meth!r}",
+            )
+
+        releases_json = REPO_ROOT / "benchmarks" / "public" / "releases.json"
+        bench_html = REPO_ROOT / "docs" / "benchmarks" / "index.html"
+        if releases_json.exists() and bench_html.exists():
+            ledger = json.loads(releases_json.read_text(encoding="utf-8"))
+            html_text = bench_html.read_text(encoding="utf-8")
+            m_embed = re.search(r"(?m)^const LEDGER = (\{.*\});\s*$", html_text)
+            embedded = json.loads(m_embed.group(1)) if m_embed else {}
+            ledger_ids = [r.get("blip_version") for r in ledger.get("releases", [])]
+            embed_ids = [r.get("blip_version") for r in embedded.get("releases", [])]
+            self.check(
+                f"docs/benchmarks/index.html is synced with benchmarks/public/releases.json ({ledger_ids})",
+                embedded == ledger,
+                f"ledger={ledger_ids}, html={embed_ids} (regenerate via stage3_field.generate_public_dashboard)",
+            )
+
     def run_offline_suite(self) -> None:
         with tempfile.TemporaryDirectory(prefix="blip-verify-") as tmp:
             home = Path(tmp)
@@ -162,6 +251,7 @@ class Verifier:
             self.check("--version exits 0", res.returncode == 0, res.stderr)
             installed_ver = res.stdout.strip().split()[-1] if res.stdout.strip() else ""
             self.check("--version prints semver", bool(installed_ver), res.stdout)
+            self.check_version_and_doc_parity(installed_ver)
 
             cl_json = run_blip(self.blip_bin, ["--changelog", "--json"], home)
             self.check("--changelog --json exits 0", cl_json.returncode == 0, cl_json.stderr)

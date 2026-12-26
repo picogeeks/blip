@@ -8,7 +8,9 @@ All notable changes to `blip` — including pre-releases — are documented in t
 - **Multi-Gigabit High-RTT Upload Ramp-Up ([#50](https://github.com/picogeeks/blip/issues/50)):**
   - Seeded upload starting streams/chunks safely from the just-completed download phase (`2` streams / `128 KB` for `<500 Mbps` links to preserve slow-DSL accuracy, `4` streams / `512 KB` at `>=500 Mbps`, `4` streams / `1 MB` at `>=2 Gbps`), eliminating HTTP/1.1 per-chunk RTT throttling during early upload ramp on high-RTT multi-gigabit paths.
   - Replaced cumulative `t=0` average at the `1.8s` upload scale check with the un-diluted post-Stage-1 wire-drain rate, added a `3.0s` Stage-2b scale check on `>=8s` runs, added a `24 MB` POST chunk tier at `>=3 Gbps`, and pre-stretched the upload safety byte ceiling on `>=1 Gbps` links (unless `--max-bytes` is explicitly set).
-- **CI Release Ledger Continuity (`blip-bench/publish_ci_ledger.py`):** Added `--seed-ledger` support so GitHub Actions release benchmarks preserve prior shipped releases (`v0.10.2` → `v0.11.0` → `v0.11.1`) while comparing baseline vs. candidate on the same runner.
+- **CI Release Ledger Continuity (`blip-bench/publish_ci_ledger.py`):** Added `--seed-ledger` support so GitHub Actions release benchmarks preserve prior shipped releases (`v0.10.2` → `v0.11.0` → `v0.11.1`) while comparing baseline vs. candidate on the same runner, and made the generated benchmark dashboard derive latest version and peak verified CI speeds dynamically from `releases.json`.
+- **Stage 1 Linux Loopback Stability (`blip-bench/stage1_synthetic.py`):** Raised the synthetic server's `SO_RCVBUF` floor from `16 KB` to `128 KB` (`>= 2×` Linux's `65 KB` loopback MTU), eliminating spurious Linux TCP Zero-Window stalls on `dsl-10m-2m` (`-13.5%` → `+0.5%`).
+- **Automated Version & Doc Parity (`scripts/verify_release.py`, `scripts/bump_version.py`):** Added CI-enforced release parity checks across `Cargo.toml`, `pyproject.toml`, `npm/blip/package.json`, `CHANGELOG.md`, `README.md`, `docs/methodology.md`, and `docs/benchmarks/index.html`, plus a single-command version bump helper.
 
 ## [v0.11.0] - 2026-12-25
 

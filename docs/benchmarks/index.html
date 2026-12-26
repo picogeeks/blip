@@ -139,7 +139,7 @@
       <thead><tr><th>Tool</th><th>Transport &amp; Network</th><th>Throughput Formula</th><th>Idle &amp; Loaded Latency</th><th>Packet Loss</th><th>Saturation Guard</th><th>License &amp; Client</th></tr></thead>
       <tbody>
         <tr style="background:rgba(56,189,248,.07)">
-          <td><b>blip v0.11.0 (M3)</b></td>
+          <td><b>blip v0.11.1 (M3)</b></td>
           <td>Multi-stream HTTPS (up to 16 streams); Cloudflare Anycast + LibreSpeed / Hetzner / custom</td>
           <td>10% trimmed mean (down); Server-ACK OLS on <code>HTTP 200</code> (up)</td>
           <td>16 paced warm probes (<code>Server-Timing</code> subtracted); 6-worker fixed-cadence loaded pool (<code>A+</code>–<code>F</code> + gateway diag)</td>
@@ -220,7 +220,7 @@
       <li><b style="color:var(--text)">Server distance bias:</b> Ookla runs 16,000+ ISP-local servers (often 1–15 ms away), whereas <code>blip</code> defaults to Cloudflare Anycast. Comparing <code>blip</code> against <code>cfspeedtest</code> and <code>cloudflare-speed-cli</code> isolates pure engine behavior on the same Cloudflare edge.</li>
       <li><b style="color:var(--text)">Synthetic vs. kernel emulation:</b> Stage 1 (<code>blip-bench/stage1_synthetic.py</code>) uses a fast user-space simulator for cross-OS PR checks; Stage 2 (<code>blip-bench/stage2_netem.py</code>) validates <code>blip</code> directly against <code>iperf3</code> and <code>irtt</code> across real Linux kernel <code>tc netem</code> queues (<code>fq_codel</code>, bloated <code>bfifo</code>, real packet loss) in CI.</li>
       <li><b style="color:var(--text)">CI-only public numbers:</b> All published entries come from GitHub Actions <code>ubuntu-latest</code> datacenter runners comparing shipped releases (never home Wi-Fi or intermediate dev alphas).</li>
-      <li><b style="color:var(--text)">Multi-gigabit &amp; packet-loss ceilings:</b> Blocking HTTP/1.1 (<code>ureq</code>, up to 16 streams, 250 MB chunks, 1 MB buffers) is verified up to <b>22.6 Gbps</b> TLS 1.3 download at <b>10.8 MB</b> RAM on GitHub Actions Azure runners (and 9.6 Gbps matching Ookla within 0.1% on 10 Gbps AWS runners); high-RTT uploads remain bounded by Cloudflare's nearest Anycast PoP (~1.7–4.7 Gbps vs. 1–2 ms local ISP servers). Cloudflare Web's 1,000-packet WebRTC probe achieves 0.1% loss resolution vs. <code>blip</code>'s 0.5%/0.25% UDP STUN.</li>
+      <li><b style="color:var(--text)">Multi-gigabit &amp; packet-loss ceilings:</b> Blocking HTTP/1.1 (<code>ureq</code>, up to 16 streams, 250 MB download / 24 MB upload chunks, 1 MB buffers) is verified up to <b>22.6 Gbps</b> TLS 1.3 download and <b>8.5 Gbps</b> server-ACKed upload at <b>~11.1 MB</b> RAM on GitHub Actions Azure runners (and 9.6 Gbps matching Ookla within 0.1% on 10 Gbps AWS runners); long-haul high-RTT uploads still depend on Cloudflare Anycast PoP distance vs. 1–2 ms local ISP servers. Cloudflare Web's 1,000-packet WebRTC probe achieves 0.1% loss resolution vs. <code>blip</code>'s 0.5%/0.25% UDP STUN.</li>
     </ul>
   </div>
 
@@ -256,7 +256,7 @@ function render() {
   if (!RELEASES.length) {
     document.getElementById('releaseMeta').textContent = 'Awaiting next GitHub Actions CI release benchmark run.';
     document.getElementById('scorecard').innerHTML = '';
-    document.getElementById('remarkWrap').innerHTML = '<div class="remark-box">Public benchmark records are populated exclusively from GitHub Actions CI release runs (comparing shipped versions such as v0.10.2 vs v0.11.0).</div>';
+    document.getElementById('remarkWrap').innerHTML = '<div class="remark-box">Public benchmark records are populated exclusively from GitHub Actions CI release runs comparing shipped versions.</div>';
     document.getElementById('stage1Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 1 run.</td></tr>';
     document.getElementById('stage2Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 2 run.</td></tr>';
     document.getElementById('stage3Body').innerHTML = '<tr><td colspan="10" style="color:var(--muted)">Awaiting CI Stage 3 run.</td></tr>';
