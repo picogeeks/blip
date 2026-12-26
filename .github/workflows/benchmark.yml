@@ -16,14 +16,14 @@ on:
         default: '2'
         type: string
       baseline_tag:
-        description: 'Previous shipped release tag to compare against (e.g. v0.10.2)'
+        description: 'Previous shipped release tag to compare against (e.g. v0.11.0)'
         required: false
-        default: 'v0.10.2'
+        default: 'v0.11.0'
         type: string
       baseline_methodology:
-        description: 'Methodology version of baseline release (e.g. M2)'
+        description: 'Methodology version of baseline release (e.g. M3)'
         required: false
-        default: 'M2'
+        default: 'M3'
         type: string
 
 permissions:
@@ -164,9 +164,10 @@ jobs:
             --new-methodology "M3" \
             --new-stage1 /tmp/new-stage1.json \
             --new-stage2 /tmp/new-stage2.json \
-            --new-remarks "v${NEW_VER} (M3): Server-ACK OLS upload, 6-worker fixed-cadence loaded latency, RFC 5389 UDP STUN idle/loaded packet loss, native Windows IcmpSendEcho, Multi-Gigabit Stage A (up to 16 streams / 250 MB chunks / 1 MB buffers), --fastest picker, and --plan Saturation Guard." \
+            --new-remarks "v${NEW_VER} (M3): Download-hinted multi-gigabit upload ramp-up (4 streams / 512 KB–1 MB initial chunks on >=500 Mbps / >=2 Gbps links), un-diluted post-Stage-1 upload scaling, 3.0s late scale check on >=8s runs, and 24 MB upload chunks at >=3 Gbps." \
             --env-label "GitHub Actions · Ubuntu x86_64" \
             --ci-run-url "${CI_RUN_URL}" \
+            --seed-ledger benchmarks/public/releases.json \
             --out-json /tmp/releases.json \
             --out-html /tmp/index.html
 

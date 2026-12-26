@@ -1541,6 +1541,7 @@ fn test_upload_helpers_incompressible_and_chunk_sizing() {
     assert_eq!(adaptive_upload_chunk_bytes(300.0, false), 4_000_000);
     assert_eq!(adaptive_upload_chunk_bytes(800.0, false), 8_000_000);
     assert_eq!(adaptive_upload_chunk_bytes(2000.0, false), 16_000_000);
+    assert_eq!(adaptive_upload_chunk_bytes(4000.0, false), 24_000_000);
     // Postman Echo caps at 64 KB
     assert_eq!(adaptive_upload_chunk_bytes(1000.0, true), 65_536);
 
@@ -3144,7 +3145,7 @@ fn test_resolve_idle_packet_loss_chain() {
 
 #[test]
 fn test_multigigabit_stream_scaling() {
-    use crate::engine::adaptive_target_streams;
+    use crate::engine::{adaptive_target_streams, initial_upload_hint};
 
     assert_eq!(adaptive_target_streams(5.0), 2);
     assert_eq!(adaptive_target_streams(50.0), 4);
@@ -3152,6 +3153,13 @@ fn test_multigigabit_stream_scaling() {
     assert_eq!(adaptive_target_streams(900.0), 8);
     assert_eq!(adaptive_target_streams(2000.0), 12);
     assert_eq!(adaptive_target_streams(4500.0), 16);
+
+    // Download-hinted initial upload sizing protects slow DSL while lifting high-RTT multi-gig ramp
+    assert_eq!(initial_upload_hint(10.0, false), (2, 128_000));
+    assert_eq!(initial_upload_hint(250.0, false), (2, 128_000));
+    assert_eq!(initial_upload_hint(900.0, false), (4, 512_000));
+    assert_eq!(initial_upload_hint(5000.0, false), (4, 1_000_000));
+    assert_eq!(initial_upload_hint(5000.0, true), (1, 65_536));
 }
 
 #[test]

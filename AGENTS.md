@@ -26,19 +26,29 @@
   - `src/tui.rs` — `BlipTuiApp` (`ratatui` + `crossterm` dashboard, modals, and event loop)
   - `src/tests.rs` — Unit & offline mock-HTTP tests (`#[cfg(test)]`)
   - `blip-bench/` — Self-contained 3-Stage Benchmark Suite (`stage1_synthetic.py`, `stage2_netem.py`, `stage3_field.py`, `publish_ci_ledger.py`, `README.md`)
-  - `scripts/verify_release.py` — Offline + optional `--live` end-to-end verifier for all 10 update channels, changelog, and server switching
+  - `scripts/verify_release.py` — Offline + optional `--live` end-to-end verifier for version/doc parity, all 10 update channels, changelog, and server switching (runs in CI on macOS, Linux, and Windows)
+  - `scripts/bump_version.py` — Single-command release version bumper across `Cargo.toml`, `pyproject.toml`, `npm/blip/package.json`, and `README.md`
 - **Non-Blocking UI & Thread Safety:**
   - All network I/O (`fetch_network_meta`, `run_test`, `check_for_update`, server catalog refresh) must run in background `std::thread::spawn` threads and communicate via `Arc<Mutex<...>>` or `std::sync::mpsc` channels.
   - Guard all shared UI/telemetry state in `SpeedTestRunner` with `Arc<Mutex<RunnerState>>` and cancellation with `Arc<AtomicBool>`.
   - Guard all SQLite operations in `HistoryStore` with `Arc<Mutex<Connection>>`.
 - **Supported Platforms:** All features must work across **macOS and Linux** (`x86_64` and `aarch64` / `arm64`) and **Windows** (`x86_64`).
 - **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--cli`, `--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--history`, `--export`, `--list-servers`, `--doctor`, `--check-update`, `--changelog`, `--explain`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, `--no-unicode`, and `--db` consistent where applicable).
-- **Doc & Surface Sync Checklist:** Whenever adding, removing, or renaming a TUI keybinding, CLI flag, or persisted `preferences` key, update every applicable surface in the same change:
-  - Help & Guide modal (`[?]` in `src/tui.rs`) for TUI keybindings and workflows
-  - Man page (`man/blip.1`) under `.SH OPTIONS` / `.SH TUI KEYBINDINGS` / `.SH CONFIGURATION`
-  - `README.md` (feature bullets, keybindings/CLI flags tables, config/storage preference lists)
-  - `CHANGELOG.md` (under the active version heading)
-  - `AGENTS.md` (keybindings, `preferences` keys, and CLI mode lists)
+- **Doc & Surface Sync Checklists:**
+  - **TUI / CLI / Preference Changes:** Whenever adding, removing, or renaming a TUI keybinding, CLI flag, or persisted `preferences` key, update every applicable surface in the same change:
+    - Help & Guide modal (`[?]` in `src/tui.rs`) for TUI keybindings and workflows
+    - Man page (`man/blip.1`) under `.SH OPTIONS` / `.SH TUI KEYBINDINGS` / `.SH CONFIGURATION`
+    - `README.md` (feature bullets, keybindings/CLI flags tables, config/storage preference lists)
+    - `CHANGELOG.md` (under the active version heading)
+    - `AGENTS.md` (keybindings, `preferences` keys, and CLI mode lists)
+  - **Engine / Measurement Changes:** Whenever modifying transfer scaling, probing, packet loss, bufferbloat math, or `METHODOLOGY_VERSION`, update in the same PR:
+    - `docs/methodology.md` (relevant section + Section 6 Versioned Methodology Changelog)
+    - `README.md` (*How It Works*) and `AGENTS.md` (Section 4 *Speed Test Pipeline*)
+    - `blip-bench/stage3_field.py` (if methodology capabilities or limitations changed) and regenerate `docs/benchmarks/index.html` from `benchmarks/public/releases.json`
+    - `CHANGELOG.md` (under the active version heading)
+  - **Version Releases & Cross-Repo Website Sync (`blip` → `picogeeks`):**
+    - In `blip`: run `python3 scripts/bump_version.py <X.Y.Z>`, update `CHANGELOG.md` (`## [vX.Y.Z]`), run `cargo check` (updates `Cargo.lock`), sync CI-verified `benchmarks/public/releases.json` + regenerated `docs/benchmarks/index.html` if engine behavior changed, and verify `python3 scripts/verify_release.py` passes (CI enforces version & doc parity).
+    - In `picogeeks` (right after GitHub Release `vX.Y.Z` publishes): **always add a release note** in `src/content/notes/YYYY-MM-DD-blip-vXYZ.md` (use an ISO timestamp on `publishedAt` if publishing a second note on the same day so ordering is deterministic), bump fallback `version:` in `src/content/tools/blip.mdx`, sync `src/data/blip-benchmarks.json` if benchmarks updated, and verify `ASTRO_TELEMETRY_DISABLED=1 npm run build`.
 
 ---
 
@@ -117,7 +127,7 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
 - **Primary Target (`speed.cloudflare.com`):**
   - Metadata: `GET /meta` (extracts `asn`, `asOrganization`, `city`, `region`, `country`, `clientIp`, `colo`). Also parses `cf-ray` response headers during tests to keep `colo_code` exact.
   - Latency & Loss: Warm keep-alive `GET /__down?bytes=0` warmup + 16 paced (`>=50 ms`) timed requests with Cloudflare `Server-Timing` (`cfRequestDuration`) subtraction, plus concurrent RFC 5389 UDP STUN packet loss (`stun.cloudflare.com:3478`, `200`/`400` packets → `0.5%`/`0.25%` precision) + loaded UDP loss (`down_loss_pct`/`up_loss_pct`), falling back cleanly to OS ICMP (native Win32 `IcmpSendEcho` on Windows, `LC_ALL=C` `ping` on Unix for `50`/`100` probes at `0.1s` with `0.2s` fallback) and HTTP probe loss.
-  - Download & Upload: Adaptive multi-stream (`2 -> 4 -> 6 -> 8 -> 12 -> 16` streams, or fixed `--streams N`) time-bounded transfers (`Methodology M3`) with `1 MB` I/O buffers, Stage-0/Stage-1 synced warmup, `50 -> 100 -> 250 MB` Cloudflare download chunks, auto-stretched ceilings on `>=1 Gbps` links unless `--max-bytes` is explicit, 10% trimmed mean on download, incompressible `xorshift64` upload payloads (`128 KB–16 MB` staggered chunks) scored via OLS regression on server-confirmed (`HTTP 200 OK`) chunk arrivals, a 6-worker fixed-cadence overlapped loaded-latency probe pool (`150 ms`/`100 ms`, `5s` timeout, Hyndman & Fan Type 7 `p95`), `--plan` ≥75% bufferbloat saturation guard, and single-process streaming gateway pings.
+  - Download & Upload: Adaptive multi-stream (`2 -> 4 -> 6 -> 8 -> 12 -> 16` streams, or fixed `--streams N`) time-bounded transfers (`Methodology M3`) with `1 MB` I/O buffers, Stage-0/Stage-1 synced warmup, `50 -> 100 -> 250 MB` Cloudflare download chunks, download-hinted upload start (`2` streams / `128 KB` on `<500 Mbps`, `4` streams / `512 KB–1 MB` on `>=500 Mbps` / `>=2 Gbps`, plus un-diluted `1.8s` + `3.0s` upload scale checks), auto-stretched ceilings on `>=1 Gbps` links unless `--max-bytes` is explicit, 10% trimmed mean on download, incompressible `xorshift64` upload payloads (`128 KB–24 MB` staggered chunks) scored via OLS regression on server-confirmed (`HTTP 200 OK`) chunk arrivals, a 6-worker fixed-cadence overlapped loaded-latency probe pool (`150 ms`/`100 ms`, `5s` timeout, Hyndman & Fan Type 7 `p95`), `--plan` ≥75% bufferbloat saturation guard, and single-process streaming gateway pings.
 - **Built-in `StaticHttp` Nodes & Automatic Fallback (on HTTP 403 / WAF block):**
   - Built-in Hetzner nodes (`hetzner-*`) ping `https://{host}/` (avoiding `*.bin` `limit_req` 429s), download `https://{host}/1GB.bin` via plain streaming `GET` (auto-capped to 4 streams, `blip/{VERSION}` UA), and upload via `https://speed.cloudflare.com/__up` (disclosed via `upload_server`, falling back to 64 KB `postman-echo.com/post` chunks on HTTP 403).
   - Automatic Cloudflare-403 fallback uses `ipinfo.io/json`, `nbg1-speed.hetzner.com/` ping, `nbg1-speed.hetzner.com/1GB.bin` streaming download, and 64 KB `postman-echo.com/post` upload, recording actual `TestResult::server_id` (`"hetzner-nbg1"`).

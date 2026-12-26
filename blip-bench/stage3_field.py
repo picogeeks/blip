@@ -1462,9 +1462,40 @@ render();
 
 def generate_public_dashboard(public_json_path: Path, html_path: Path = DEFAULT_PUBLIC_HTML) -> Path:
     """Render standalone public transparency dashboard (for GitHub Pages) from releases.json."""
-    ledger = {"updated_at": "", "releases": []}
+    ledger: dict[str, Any] = {"updated_at": "", "releases": []}
     if public_json_path.exists():
         ledger = json.loads(public_json_path.read_text(encoding="utf-8"))
+    releases = ledger.get("releases") or []
+    latest_rel = releases[-1] if releases else {}
+    latest_ver = latest_rel.get("blip_version")
+    latest_meth = latest_rel.get("methodology_version") or "M3"
+    latest_blip_label = f"blip v{latest_ver} ({latest_meth})" if latest_ver else f"blip ({latest_meth})"
+
+    verified_down_gbps = 0.0
+    verified_up_gbps = 0.0
+    latest_ram_mb = 11.1
+    for rel in releases:
+        s1 = rel.get("stage1") or {}
+        if not s1.get("all_passed"):
+            continue
+        blip_row = next((x for x in (rel.get("stage3") or []) if x.get("tool") == "blip"), None)
+        if not blip_row:
+            continue
+        if blip_row.get("down_mbps"):
+            verified_down_gbps = max(verified_down_gbps, float(blip_row["down_mbps"]) / 1000.0)
+        if blip_row.get("up_mbps"):
+            verified_up_gbps = max(verified_up_gbps, float(blip_row["up_mbps"]) / 1000.0)
+        if blip_row.get("peak_rss_mb"):
+            latest_ram_mb = float(blip_row["peak_rss_mb"])
+    if verified_down_gbps > 0 and verified_up_gbps > 0:
+        ceiling_summary = (
+            f"verified up to <b>{verified_down_gbps:.1f} Gbps</b> TLS 1.3 download and "
+            f"<b>{verified_up_gbps:.1f} Gbps</b> server-ACKed upload at <b>~{latest_ram_mb:.1f} MB</b> RAM "
+            f"on GitHub Actions Azure runners"
+        )
+    else:
+        ceiling_summary = "designed for multi-gigabit TLS 1.3 download and server-ACKed upload at ~11 MB RAM"
+
     data_json = json.dumps(ledger)
     html = f"""<!doctype html>
 <html lang="en">
@@ -1607,13 +1638,13 @@ def generate_public_dashboard(public_json_path: Path, html_path: Path = DEFAULT_
       <thead><tr><th>Tool</th><th>Transport &amp; Network</th><th>Throughput Formula</th><th>Idle &amp; Loaded Latency</th><th>Packet Loss</th><th>Saturation Guard</th><th>License &amp; Client</th></tr></thead>
       <tbody>
         <tr style="background:rgba(56,189,248,.07)">
-          <td><b>blip v0.11.0 (M3)</b></td>
+          <td><b>{latest_blip_label}</b></td>
           <td>Multi-stream HTTPS (up to 16 streams); Cloudflare Anycast + LibreSpeed / Hetzner / custom</td>
           <td>10% trimmed mean (down); Server-ACK OLS on <code>HTTP 200</code> (up)</td>
           <td>16 paced warm probes (<code>Server-Timing</code> subtracted); 6-worker fixed-cadence loaded pool (<code>A+</code>–<code>F</code> + gateway diag)</td>
           <td>RFC 5389 UDP STUN (200/400 pkts, 0.5%/0.25%) + loaded UDP loss; Win32 <code>IcmpSendEcho</code> / Unix ICMP → HTTP</td>
           <td><span class="pill good">Yes</span> (<code>--plan</code> ≥75% + steady/plateau checks)</td>
-          <td>MIT · Native Rust CLI/TUI (~11 MB RAM)</td>
+          <td>MIT · Native Rust CLI/TUI (~{latest_ram_mb:.0f} MB RAM)</td>
         </tr>
         <tr>
           <td><b>Ookla Speedtest</b></td>
@@ -1688,7 +1719,7 @@ def generate_public_dashboard(public_json_path: Path, html_path: Path = DEFAULT_
       <li><b style="color:var(--text)">Server distance bias:</b> Ookla runs 16,000+ ISP-local servers (often 1–15 ms away), whereas <code>blip</code> defaults to Cloudflare Anycast. Comparing <code>blip</code> against <code>cfspeedtest</code> and <code>cloudflare-speed-cli</code> isolates pure engine behavior on the same Cloudflare edge.</li>
       <li><b style="color:var(--text)">Synthetic vs. kernel emulation:</b> Stage 1 (<code>blip-bench/stage1_synthetic.py</code>) uses a fast user-space simulator for cross-OS PR checks; Stage 2 (<code>blip-bench/stage2_netem.py</code>) validates <code>blip</code> directly against <code>iperf3</code> and <code>irtt</code> across real Linux kernel <code>tc netem</code> queues (<code>fq_codel</code>, bloated <code>bfifo</code>, real packet loss) in CI.</li>
       <li><b style="color:var(--text)">CI-only public numbers:</b> All published entries come from GitHub Actions <code>ubuntu-latest</code> datacenter runners comparing shipped releases (never home Wi-Fi or intermediate dev alphas).</li>
-      <li><b style="color:var(--text)">Multi-gigabit &amp; packet-loss ceilings:</b> Blocking HTTP/1.1 (<code>ureq</code>, up to 16 streams, 250 MB chunks, 1 MB buffers) is verified up to <b>22.6 Gbps</b> TLS 1.3 download at <b>10.8 MB</b> RAM on GitHub Actions Azure runners (and 9.6 Gbps matching Ookla within 0.1% on 10 Gbps AWS runners); high-RTT uploads remain bounded by Cloudflare's nearest Anycast PoP (~1.7–4.7 Gbps vs. 1–2 ms local ISP servers). Cloudflare Web's 1,000-packet WebRTC probe achieves 0.1% loss resolution vs. <code>blip</code>'s 0.5%/0.25% UDP STUN.</li>
+      <li><b style="color:var(--text)">Multi-gigabit &amp; packet-loss ceilings:</b> Blocking HTTP/1.1 (<code>ureq</code>, up to 16 streams, 250 MB download / 24 MB upload chunks, 1 MB buffers) is {ceiling_summary} (and 9.6 Gbps matching Ookla within 0.1% on 10 Gbps AWS runners); long-haul high-RTT uploads still depend on Cloudflare Anycast PoP distance vs. 1–2 ms local ISP servers. Cloudflare Web's 1,000-packet WebRTC probe achieves 0.1% loss resolution vs. <code>blip</code>'s 0.5%/0.25% UDP STUN.</li>
     </ul>
   </div>
 
@@ -1724,7 +1755,7 @@ function render() {{
   if (!RELEASES.length) {{
     document.getElementById('releaseMeta').textContent = 'Awaiting next GitHub Actions CI release benchmark run.';
     document.getElementById('scorecard').innerHTML = '';
-    document.getElementById('remarkWrap').innerHTML = '<div class="remark-box">Public benchmark records are populated exclusively from GitHub Actions CI release runs (comparing shipped versions such as v0.10.2 vs v0.11.0).</div>';
+    document.getElementById('remarkWrap').innerHTML = '<div class="remark-box">Public benchmark records are populated exclusively from GitHub Actions CI release runs comparing shipped versions.</div>';
     document.getElementById('stage1Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 1 run.</td></tr>';
     document.getElementById('stage2Body').innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Awaiting CI Stage 2 run.</td></tr>';
     document.getElementById('stage3Body').innerHTML = '<tr><td colspan="10" style="color:var(--muted)">Awaiting CI Stage 3 run.</td></tr>';

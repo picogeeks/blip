@@ -31,6 +31,7 @@ def main() -> int:
     parser.add_argument("--new-remarks", default="", help="Release notes for candidate")
     parser.add_argument("--env-label", default="GitHub Actions · Ubuntu x86_64", help="CI environment label")
     parser.add_argument("--ci-run-url", default=None, help="GitHub Actions run URL")
+    parser.add_argument("--seed-ledger", type=Path, default=None, help="Optional existing releases.json to preserve prior shipped releases")
     parser.add_argument("--out-json", type=Path, required=True, help="Output public releases.json path")
     parser.add_argument("--out-html", type=Path, default=None, help="Optional GitHub Pages HTML dashboard output")
     args = parser.parse_args()
@@ -86,7 +87,18 @@ def main() -> int:
 
     if args.out_json.exists():
         args.out_json.unlink()
-    s3.upsert_public_ledger(args.out_json, e_base)
+    seeded_versions: set[str] = set()
+    if args.seed_ledger and args.seed_ledger.exists():
+        try:
+            seed_data = json.loads(args.seed_ledger.read_text(encoding="utf-8"))
+            if isinstance(seed_data, dict) and isinstance(seed_data.get("releases"), list):
+                args.out_json.parent.mkdir(parents=True, exist_ok=True)
+                args.out_json.write_text(json.dumps(seed_data, indent=2) + "\n", encoding="utf-8")
+                seeded_versions = {str(r.get("blip_version")) for r in seed_data["releases"]}
+        except json.JSONDecodeError:
+            pass
+    if args.base_version not in seeded_versions:
+        s3.upsert_public_ledger(args.out_json, e_base)
     s3.upsert_public_ledger(args.out_json, e_new)
     if args.out_html:
         s3.generate_public_dashboard(args.out_json, args.out_html)
