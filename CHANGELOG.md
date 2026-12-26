@@ -2,6 +2,14 @@
 
 All notable changes to `blip` — including pre-releases — are documented in this file.
 
+## [v0.11.1] - 2026-12-26
+
+### Fixed & Improved
+- **Multi-Gigabit High-RTT Upload Ramp-Up ([#50](https://github.com/picogeeks/blip/issues/50)):**
+  - Seeded upload starting streams/chunks safely from the just-completed download phase (`2` streams / `128 KB` for `<500 Mbps` links to preserve slow-DSL accuracy, `4` streams / `512 KB` at `>=500 Mbps`, `4` streams / `1 MB` at `>=2 Gbps`), eliminating HTTP/1.1 per-chunk RTT throttling during early upload ramp on high-RTT multi-gigabit paths.
+  - Replaced cumulative `t=0` average at the `1.8s` upload scale check with the un-diluted post-Stage-1 wire-drain rate, added a `3.0s` Stage-2b scale check on `>=8s` runs, added a `24 MB` POST chunk tier at `>=3 Gbps`, and pre-stretched the upload safety byte ceiling on `>=1 Gbps` links (unless `--max-bytes` is explicitly set).
+- **CI Release Ledger Continuity (`blip-bench/publish_ci_ledger.py`):** Added `--seed-ledger` support so GitHub Actions release benchmarks preserve prior shipped releases (`v0.10.2` → `v0.11.0` → `v0.11.1`) while comparing baseline vs. candidate on the same runner.
+
 ## [v0.11.0] - 2026-12-25
 
 ### Added

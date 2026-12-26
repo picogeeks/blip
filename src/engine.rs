@@ -885,6 +885,7 @@ impl SpeedTestRunner {
         let up_res = match self.run_upload_phase(
             server,
             opts,
+            down_mbps,
             up_phase_t0.clone(),
             up_warmup_ms.clone(),
         ) {
@@ -898,7 +899,7 @@ impl SpeedTestRunner {
                 let mut fb_srv = server.clone();
                 fb_srv.up_url = "https://postman-echo.com/post".to_string();
                 effective_up_url = fb_srv.up_url.clone();
-                self.run_upload_phase(&fb_srv, opts, up_phase_t0, up_warmup_ms)
+                self.run_upload_phase(&fb_srv, opts, down_mbps, up_phase_t0, up_warmup_ms)
             }
             Err(e) => Err(e),
         };
@@ -1283,6 +1284,7 @@ impl SpeedTestRunner {
         &self,
         server: &ServerSpec,
         opts: TestOptions,
+        down_mbps_hint: f64,
         phase_t0_slot: Arc<Mutex<Option<Instant>>>,
         shared_warmup_ms: Arc<AtomicU64>,
     ) -> Result<PhaseTransferResult, TestError> {
@@ -1293,11 +1295,18 @@ impl SpeedTestRunner {
         } else {
             opts.max_up_bytes.max(1_000_000)
         };
-        let effective_max_bytes = Arc::new(AtomicU64::new(max_bytes));
+        let initial_max_bytes = if !is_postman && !opts.explicit_max_bytes && down_mbps_hint >= 1000.0
+        {
+            max_bytes.max(2_000_000_000)
+        } else {
+            max_bytes
+        };
+        let effective_max_bytes = Arc::new(AtomicU64::new(initial_max_bytes));
+        let (hint_streams, initial_chunk) = initial_upload_hint(down_mbps_hint, is_postman);
         let initial_streams = if is_postman {
             1
         } else {
-            opts.streams.unwrap_or(2).clamp(1, 16)
+            opts.streams.unwrap_or(hint_streams).clamp(1, 16)
         };
 
         let total_bytes = Arc::new(AtomicU64::new(0));
@@ -1305,7 +1314,6 @@ impl SpeedTestRunner {
         // Monotonic cumulative server-ACKed bytes & (t_ack_secs, cum_acked) history on HTTP 200 OK.
         type AckLog = Arc<Mutex<(u64, Vec<(f64, u64)>)>>;
         let ack_log: AckLog = Arc::new(Mutex::new((0, Vec::with_capacity(128))));
-        let initial_chunk: u64 = if is_postman { 65_536 } else { 128_000 };
         let min_chunk: u64 = if is_postman { 65_536 } else { 128_000 };
         let shared_chunk_bytes = Arc::new(AtomicU64::new(initial_chunk));
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -1435,6 +1443,8 @@ impl SpeedTestRunner {
         let mut last_bytes: u64 = start_bytes;
         let mut slices: Vec<(f64, f64)> = Vec::new();
         let mut scale_base: Option<(f64, u64)> = None;
+        let mut stage1_mark: Option<(f64, u64)> = None;
+        let mut stage2_mark: Option<(f64, u64)> = None;
         let mut warmup_target_secs: f64 = 1.2;
         shared_warmup_ms.store((warmup_target_secs * 1000.0) as u64, Ordering::Relaxed);
         let mut warmup_mark: Option<(f64, u64)> = None;
@@ -1494,8 +1504,22 @@ impl SpeedTestRunner {
                 st.up_val = format!("{live_mbps:.2}");
                 st.progress = 0.65 + frac * 0.33;
             }
-            if !is_postman && !opts.explicit_max_bytes && live_mbps >= 1000.0 {
-                let needed_mb = ((live_mbps * duration.as_secs_f64() * 1.5) / 8.0)
+            let recent_drain_mbps = stage2_mark
+                .or(stage1_mark)
+                .or(scale_base)
+                .and_then(|(mt, mb)| {
+                    let span = elapsed_secs - mt;
+                    if span >= 0.3 {
+                        let d_bytes = cur_bytes.saturating_sub(mb);
+                        Some((d_bytes as f64 * 8.0) / (span * 1_000_000.0))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(live_mbps);
+            let stretch_mbps = live_mbps.max(recent_drain_mbps);
+            if !is_postman && !opts.explicit_max_bytes && stretch_mbps >= 500.0 {
+                let needed_mb = ((stretch_mbps * duration.as_secs_f64() * 1.5) / 8.0)
                     .ceil()
                     .clamp(500.0, 10_000.0) as u64;
                 effective_max_bytes.fetch_max(needed_mb * 1_000_000, Ordering::Relaxed);
@@ -1532,14 +1556,24 @@ impl SpeedTestRunner {
                             .store((warmup_target_secs * 1000.0) as u64, Ordering::Relaxed);
                     }
                 }
+                stage1_mark = Some((elapsed_secs, cur_bytes));
             } else if scale_stage == 1 && elapsed_secs >= 1.8 {
                 scale_stage = 2;
+                // Use steady ACK rate if already available; otherwise use un-diluted wire-drain
+                // since stage 1 (t=0.7..1.8s) rather than the slow t=0 cumulative average.
+                let stage1_rate = acked_live.unwrap_or_else(|| match stage1_mark {
+                    Some((st, sb)) if elapsed_secs > st + 0.2 => {
+                        let d_bytes = cur_bytes.saturating_sub(sb);
+                        (d_bytes as f64 * 8.0) / ((elapsed_secs - st) * 1_000_000.0)
+                    }
+                    _ => live_mbps,
+                });
                 shared_chunk_bytes.store(
-                    adaptive_upload_chunk_bytes(live_mbps, is_postman),
+                    adaptive_upload_chunk_bytes(stage1_rate, is_postman),
                     Ordering::Relaxed,
                 );
                 if !fixed_streams && duration >= Duration::from_secs(6) {
-                    let target = adaptive_target_streams(live_mbps);
+                    let target = adaptive_target_streams(stage1_rate);
                     if target > handles.len() {
                         for _ in handles.len()..target {
                             spawn_worker(&mut handles);
@@ -1550,6 +1584,36 @@ impl SpeedTestRunner {
                             .max(1.2);
                         shared_warmup_ms
                             .store((warmup_target_secs * 1000.0) as u64, Ordering::Relaxed);
+                    }
+                }
+                stage2_mark = Some((elapsed_secs, cur_bytes));
+            } else if scale_stage == 2 && elapsed_secs >= 3.0 {
+                scale_stage = 3;
+                if duration >= Duration::from_secs(8) {
+                    let stage2_rate = acked_live.unwrap_or_else(|| match stage2_mark {
+                        Some((st, sb)) if elapsed_secs > st + 0.2 => {
+                            let d_bytes = cur_bytes.saturating_sub(sb);
+                            (d_bytes as f64 * 8.0) / ((elapsed_secs - st) * 1_000_000.0)
+                        }
+                        _ => live_mbps,
+                    });
+                    shared_chunk_bytes.store(
+                        adaptive_upload_chunk_bytes(stage2_rate, is_postman),
+                        Ordering::Relaxed,
+                    );
+                    if !fixed_streams {
+                        let target = adaptive_target_streams(stage2_rate);
+                        if target > handles.len() {
+                            for _ in handles.len()..target {
+                                spawn_worker(&mut handles);
+                            }
+                            warmup_mark = None;
+                            warmup_target_secs = (elapsed_secs + 0.6)
+                                .min(duration.as_secs_f64() * 0.45)
+                                .max(1.2);
+                            shared_warmup_ms
+                                .store((warmup_target_secs * 1000.0) as u64, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -1834,6 +1898,23 @@ pub fn evaluate_saturation(
     }
 }
 
+/// Choose initial upload `(streams, chunk_bytes)` hinted safely by the just-completed
+/// download phase. Slow/moderate links (`<500 Mbps`) stay at `2` streams / `128 KB` chunks;
+/// multi-gigabit links start at `4` streams / `512 KB–1 MB` to avoid HTTP/1.1 per-chunk RTT
+/// throttling during early ramp while remaining safe for asymmetric cable (`1000/20 Mbps`).
+pub fn initial_upload_hint(down_mbps: f64, is_postman: bool) -> (usize, u64) {
+    if is_postman {
+        return (1, 65_536);
+    }
+    if down_mbps >= 2000.0 {
+        (4, 1_000_000)
+    } else if down_mbps >= 500.0 {
+        (4, 512_000)
+    } else {
+        (2, 128_000)
+    }
+}
+
 /// Choose adaptive HTTP POST chunk size (bytes) based on observed upload throughput
 /// targeting ~0.4–0.8s per chunk per stream so parallel workers yield dense, evenly
 /// interleaved server ACKs (`HTTP 200 OK`) without convoy waves or RTT stalls.
@@ -1841,7 +1922,9 @@ pub fn adaptive_upload_chunk_bytes(mbps: f64, is_postman: bool) -> u64 {
     if is_postman {
         return 65_536;
     }
-    if mbps >= 1500.0 {
+    if mbps >= 3000.0 {
+        24_000_000
+    } else if mbps >= 1500.0 {
         16_000_000
     } else if mbps >= 600.0 {
         8_000_000
