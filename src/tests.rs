@@ -6267,6 +6267,32 @@ fn test_multi_instance_data_version_delete_and_note_editor() {
 }
 
 #[test]
+fn note_editor_wraps_by_terminal_cells_but_keeps_character_offsets() {
+    use crate::tui::layout_note_editor_lines;
+
+    let note = format!("{}END", "界".repeat(34));
+    let (lines, row, col) = layout_note_editor_lines(&note, 37, 66);
+    assert_eq!(lines[0].len(), 33);
+    assert_eq!(lines[1].iter().collect::<String>(), "界END");
+    assert_eq!((row, col), (1, 4));
+
+    let (lines, row, col) = layout_note_editor_lines("1234567e\u{301}界", 9, 8);
+    assert_eq!(lines[0].iter().collect::<String>(), "1234567e\u{301}");
+    assert_eq!((row, col), (1, 0));
+
+    let (_, row, col) = layout_note_editor_lines("界界界界", 4, 8);
+    assert_eq!((row, col), (1, 0));
+
+    // The last cell cannot hold a wide glyph. Keep the space on the first row.
+    let (lines, row, col) = layout_note_editor_lines("ab 界界界", 4, 8);
+    assert_eq!(lines[0].iter().collect::<String>(), "ab ");
+    assert_eq!(lines[1].iter().collect::<String>(), "界界界");
+    assert_eq!((row, col), (1, 1));
+    let (_, row, col) = layout_note_editor_lines("ab 界界界", 4, 9);
+    assert_eq!((row, col), (0, 4));
+}
+
+#[test]
 fn test_release_notes_highlights_and_markdown_cleanup() {
     use crate::update::{
         extract_highlights_section, format_notes_plain_line, has_details_beyond_highlights,
