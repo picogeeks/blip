@@ -316,7 +316,8 @@ pub(crate) fn layout_note_editor_lines(
         let mut end = 0;
         for glyph in Span::raw(rest).styled_graphemes(Style::default()) {
             let width = Span::raw(glyph.symbol).width();
-            if cells + width > w {
+            // Always consume the first grapheme, even if it exceeds the row width.
+            if cells + width > w && end > 0 {
                 break;
             }
             cells += width;

@@ -6293,6 +6293,17 @@ fn note_editor_wraps_by_terminal_cells_but_keeps_character_offsets() {
 }
 
 #[test]
+fn note_editor_wraps_a_grapheme_wider_than_the_row() {
+    use crate::tui::layout_note_editor_lines;
+
+    // The viramas join 11 consonants into a single grapheme.
+    let note = format!("{}क", "क\u{094d}".repeat(10));
+    let (lines, row, col) = layout_note_editor_lines(&note, note.chars().count(), 8);
+    assert_eq!(lines, [note.chars().collect::<Vec<_>>(), vec![]]);
+    assert_eq!((row, col), (1, 0));
+}
+
+#[test]
 fn test_release_notes_highlights_and_markdown_cleanup() {
     use crate::update::{
         extract_highlights_section, format_notes_plain_line, has_details_beyond_highlights,
