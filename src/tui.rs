@@ -303,25 +303,33 @@ pub(crate) fn layout_note_editor_lines(
     max_w: usize,
 ) -> (Vec<Vec<char>>, usize, usize) {
     let w = max_w.max(8);
-    let chars: Vec<char> = buf.chars().collect();
-    let cur = cursor.min(chars.len());
+    let cur = cursor.min(buf.chars().count());
     let mut lines: Vec<Vec<char>> = Vec::new();
-    let mut start = 0usize;
-    while start < chars.len() {
-        let rem = chars.len() - start;
-        if rem <= w {
-            lines.push(chars[start..].to_vec());
-            break;
+    // Ratatui skips newlines. Treat any in imported notes as a space so
+    // grapheme byte lengths still match the single-line editor buffer.
+    let single_line = buf.replace('\n', " ");
+    let mut rest = single_line.as_str();
+    let mut last_width = 0;
+    while !rest.is_empty() {
+        // Measure the graphemes Ratatui draws, but keep editing offsets in chars.
+        let mut cells = 0;
+        let mut end = 0;
+        for glyph in Span::raw(rest).styled_graphemes(Style::default()) {
+            let width = Span::raw(glyph.symbol).width();
+            // Always consume the first grapheme, even if it exceeds the row width.
+            if cells + width > w && end > 0 {
+                break;
+            }
+            cells += width;
+            end += glyph.symbol.len();
         }
-        let slice = &chars[start..start + w];
-        if let Some(sp) = slice.iter().rposition(|&c| c == ' ') {
-            let end = start + sp + 1;
-            lines.push(chars[start..end].to_vec());
-            start = end;
-        } else {
-            lines.push(slice.to_vec());
-            start += w;
+        if end == rest.len() {
+            last_width = cells;
+        } else if let Some(space) = rest[..end].rfind(' ') {
+            end = space + 1;
         }
+        lines.push(rest[..end].chars().collect());
+        rest = &rest[end..];
     }
     if lines.is_empty() {
         lines.push(Vec::new());
@@ -336,7 +344,7 @@ pub(crate) fn layout_note_editor_lines(
     }
     let last_idx = lines.len() - 1;
     let last_len = lines[last_idx].len();
-    if last_len < w {
+    if last_width < w {
         (lines, last_idx, last_len)
     } else {
         lines.push(Vec::new());
