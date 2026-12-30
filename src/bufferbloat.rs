@@ -174,7 +174,10 @@ pub struct BlipScore {
 
 pub fn grade_for_bloat(bloat_ms: f64) -> (&'static str, &'static str) {
     if bloat_ms < 5.0 {
-        ("A+", "Rock-solid under load — virtually zero queueing delay")
+        (
+            "A+",
+            "Rock-solid under load — virtually zero queueing delay",
+        )
     } else if bloat_ms < 30.0 {
         ("A", "Excellent — smooth gaming, calls, and remote work")
     } else if bloat_ms < 60.0 {
@@ -446,12 +449,7 @@ pub fn compute_suitability(
             rating: Rating::Good,
             reason: unmeasured_reason(),
         }
-    } else if idle_ms < 200.0
-        && bloat < 80.0
-        && p95_bloat < 150.0
-        && jitter < 40.0
-        && loss < 1.5
-    {
+    } else if idle_ms < 200.0 && bloat < 80.0 && p95_bloat < 150.0 && jitter < 40.0 && loss < 1.5 {
         let reason = if p95_bloat >= 60.0 {
             format!("p95 +{p95_bloat:.0} ms")
         } else if bloat >= 30.0 {
@@ -504,11 +502,7 @@ pub struct GatewayReport {
     pub diagnosis: String,
 }
 
-fn classify_gateway_vs_upstream(
-    inet_bloat: f64,
-    gw_bloat: Option<f64>,
-    is_wifi: bool,
-) -> String {
+fn classify_gateway_vs_upstream(inet_bloat: f64, gw_bloat: Option<f64>, is_wifi: bool) -> String {
     if inet_bloat < 30.0 {
         return "Clean — neither your router nor ISP added lag under load".to_string();
     }

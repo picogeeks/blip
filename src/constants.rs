@@ -178,9 +178,9 @@ pub fn to_ascii(text: &str) -> String {
 pub fn glyph(name: &str) -> &'static str {
     if use_unicode() && use_nerd_font() {
         match name {
-            "heart" => "\u{f004}",   // nf-fa-heart
-            "lock" => "\u{f033e}",   // nf-md-lock
-            "theme" => "\u{f03d8}",  // nf-md-palette
+            "heart" => "\u{f004}",  // nf-fa-heart
+            "lock" => "\u{f033e}",  // nf-md-lock
+            "theme" => "\u{f03d8}", // nf-md-palette
             _ => "",
         }
     } else if use_unicode() {
@@ -601,12 +601,7 @@ pub fn render_sparkline_live(vals: &[f64], peak: Option<f64>, floor: f64) -> Str
     render_sparkline_inner(vals, peak, floor, true)
 }
 
-fn render_sparkline_inner(
-    vals: &[f64],
-    peak: Option<f64>,
-    floor: f64,
-    pad_end: bool,
-) -> String {
+fn render_sparkline_inner(vals: &[f64], peak: Option<f64>, floor: f64, pad_end: bool) -> String {
     if vals.is_empty() {
         return String::new();
     }
@@ -842,4 +837,3 @@ pub fn read_bounded_string<R: std::io::Read>(reader: R, max_bytes: usize) -> Opt
     }
     String::from_utf8(buf).ok()
 }
-
