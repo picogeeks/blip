@@ -581,19 +581,34 @@ pub fn format_speed_delta(d: &MetricDelta, unit: SpeedUnit) -> String {
     }
 }
 
-pub fn format_speed_delta_compact(d: &MetricDelta, unit: SpeedUnit) -> String {
+/// Format a throughput delta to fit within `max_width` terminal cells.
+/// Prefers full precision with `%`, then compact with `%`, and drops the
+/// percentage completely rather than ever displaying a clipped percentage.
+pub fn format_speed_delta_fit(d: &MetricDelta, unit: SpeedUnit, max_width: usize) -> String {
     let Some(diff) = d.delta else {
         return to_ascii("—");
     };
     if d.sentiment == DeltaSentiment::Same {
         return "same".to_string();
     }
-    let sign = if diff > 0.0 { "+" } else { "-" };
-    let (n, u) = format_speed_parts(diff.abs(), unit, true);
-    match d.pct {
-        Some(p) if p.abs() >= 0.5 => format!("{sign}{n}{u} ({p:+.0}%)"),
-        _ => format!("{sign}{n}{u}"),
+    let full = format_speed_delta(d, unit);
+    if full.chars().count() <= max_width {
+        return full;
     }
+    let sign = if diff > 0.0 { "+" } else { "-" };
+    let (cn, cu) = format_speed_parts(diff.abs(), unit, true);
+    if let Some(p) = d.pct.filter(|p| p.abs() >= 0.5) {
+        let compact = format!("{sign}{cn}{cu} ({p:+.0}%)");
+        if compact.chars().count() <= max_width {
+            return compact;
+        }
+    }
+    let (fn_s, fu) = format_speed_parts(diff.abs(), unit, false);
+    let no_pct_full = format!("{sign}{fn_s} {fu}");
+    if no_pct_full.chars().count() <= max_width {
+        return no_pct_full;
+    }
+    format!("{sign}{cn}{cu}")
 }
 
 pub fn format_ms_val(v: Option<f64>) -> String {
@@ -616,17 +631,31 @@ pub fn format_ms_delta(d: &MetricDelta) -> String {
     }
 }
 
-pub fn format_ms_delta_compact(d: &MetricDelta) -> String {
+/// Format a millisecond delta to fit within `max_width` terminal cells.
+/// Drops the percentage completely when it cannot fit in full so a clipped
+/// figure (e.g. `(+19…` for `+190.9%`) can never be misread.
+pub fn format_ms_delta_fit(d: &MetricDelta, max_width: usize) -> String {
     let Some(diff) = d.delta else {
         return to_ascii("—");
     };
     if d.sentiment == DeltaSentiment::Same {
         return "same".to_string();
     }
-    match d.pct {
-        Some(p) if p.abs() >= 0.5 => format!("{diff:+.1}ms ({p:+.0}%)"),
-        _ => format!("{diff:+.1} ms"),
+    let full = format_ms_delta(d);
+    if full.chars().count() <= max_width {
+        return full;
     }
+    if let Some(p) = d.pct.filter(|p| p.abs() >= 0.5) {
+        let compact = format!("{diff:+.1}ms ({p:+.0}%)");
+        if compact.chars().count() <= max_width {
+            return compact;
+        }
+    }
+    let no_pct_full = format!("{diff:+.1} ms");
+    if no_pct_full.chars().count() <= max_width {
+        return no_pct_full;
+    }
+    format!("{diff:+.1}ms")
 }
 
 pub fn format_loss_val(v: Option<f64>) -> String {
@@ -648,28 +677,23 @@ pub fn format_loss_delta(d: &MetricDelta) -> String {
 
 pub fn format_range_str(range: Option<(f64, f64)>, unit: SpeedUnit) -> String {
     match range {
-        Some((lo, hi)) => {
+        Some((lo, hi)) if lo.is_finite() && hi.is_finite() => {
             let dash = if use_unicode() { "–" } else { "-" };
-            let (ln, lu) = format_speed_parts(lo, unit, true);
-            let (hn, hu) = format_speed_parts(hi, unit, true);
-            fn unit_full(short: &str) -> &str {
-                match short {
-                    "K" => "Kbps",
-                    "M" => "Mbps",
-                    "G" => "Gbps",
-                    "T" => "Tbps",
-                    other => other,
+            match unit {
+                SpeedUnit::Auto if hi >= 1_000_000.0 => {
+                    format!("{:.1}{dash}{:.1} Tbps", lo / 1_000_000.0, hi / 1_000_000.0)
                 }
-            }
-            let lu_f = unit_full(lu);
-            let hu_f = unit_full(hu);
-            if lu_f == hu_f {
-                format!("{ln}{dash}{hn} {hu_f}")
-            } else {
-                format!("{ln}{lu}{dash}{hn}{hu}")
+                SpeedUnit::Auto if hi >= 1_000.0 => {
+                    format!("{:.1}{dash}{:.1} Gbps", lo / 1_000.0, hi / 1_000.0)
+                }
+                SpeedUnit::Auto if hi < 1.0 && hi > 0.0 => {
+                    format!("{:.0}{dash}{:.0} Kbps", lo * 1_000.0, hi * 1_000.0)
+                }
+                _ if hi >= 100.0 => format!("{lo:.0}{dash}{hi:.0} Mbps"),
+                _ => format!("{lo:.1}{dash}{hi:.1} Mbps"),
             }
         }
-        None => to_ascii("—"),
+        _ => to_ascii("—"),
     }
 }
 

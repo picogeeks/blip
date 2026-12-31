@@ -7,12 +7,13 @@ top-level [`README.md`](../README.md). Nothing here is required to build or run 
 | :--- | :---: | :--- |
 | `demo-tui.gif` | yes | Hero TUI recording (live adaptive test, sticky `LIVE QUALITY` header, `[T]` cycle, `[Enter]` Run Details) |
 | `demo-tui.png` | yes | Static `1320×790` hero screenshot of the `v0.12.0` interactive TUI |
+| `demo-compare.gif` | yes | Side-by-side run comparison (two-tap `[Space]` check, `COMPARE #A vs #B` table, `↑`/`↓` row cursor, `[S]` swap, `[→]` step, `[Y]` copy MD) |
 | `demo-spotlight.gif` | yes | `Ctrl+K` Spotlight universal search (live theme preview, chained stay-open tweaks, `#fiber` run jump) |
 | `demo-servers.gif` | yes | `[G]` Server Picker (Ed25519 verified registry, `Link` capacity tiers, live RTT sort, `/` filter, `*` pin) |
 | `demo-serve.gif` | yes | Side-by-side `tmux` split of `blip --serve` monitor and live loopback `blip --server` client |
 | `demo-workflow.gif` | yes | `[N]` redesigned Note modal, `[E]` rendered Markdown export + `[R]` Raw toggle, `[?]` in-place tab filter |
 | `demo-cli.gif` | yes | Combined headless CLI & output formats (`--cli --note`, `--history --md`, `--simple`, `--json`) |
-| `demo-*.tape` | yes | [VHS](https://github.com/charmbracelet/vhs) scripts for all 6 recordings |
+| `demo-*.tape` | yes | [VHS](https://github.com/charmbracelet/vhs) scripts for all 7 recordings |
 | `seed_demo_db.py` | yes | Seeds a throwaway SQLite DB with chronological `v0.12.0` demo runs |
 | `record.sh` | yes | One-command regeneration wrapper (supports optional tape names) |
 | `demo.db` | **no** | Throwaway seeded database; created by `record.sh`, covered by `*.db` in `.gitignore` |
@@ -20,7 +21,7 @@ top-level [`README.md`](../README.md). Nothing here is required to build or run 
 ## Regenerating the GIFs
 
 ```bash
-./assets/record.sh                 # record all 6 GIFs + demo-tui.png
+./assets/record.sh                 # record all 7 GIFs + demo-tui.png
 ./assets/record.sh demo-spotlight  # record a single tape
 ```
 
