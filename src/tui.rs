@@ -19,6 +19,12 @@ use ratatui::{Frame, Terminal};
 
 use crate::bufferbloat::{compute_blip_score, compute_suitability, Rating};
 use crate::cli::format_speed_range_compact;
+use crate::compare::{
+    build_comparison, format_env_value_tui, format_loss_delta, format_loss_val, format_ms_delta,
+    format_ms_delta_compact, format_ms_val, format_range_str, format_speed_delta,
+    format_speed_delta_compact, format_speed_val, format_streams_pair, format_time_span_delta,
+    render_compare_markdown, DeltaSentiment,
+};
 use crate::config::{remove_custom_server, upsert_custom_server, CustomServerEntry};
 use crate::constants::{
     build_logo_lines, cycle_glyph_mode, ellipsis_active_dot, format_edge_node, format_mb_pair_cell,
@@ -58,6 +64,7 @@ use crate::update::{
 enum ModalKind {
     None,
     Detail,
+    Compare,
     EditNote,
     Update,
     Servers,
@@ -381,6 +388,141 @@ pub(crate) fn resolve_external_sync_selection(
         );
     }
     (0, false)
+}
+
+/// Pure state transition for pressing `[Space]` on `selected_id` in `HISTORY`
+/// or `Run Details`:
+/// - No baseline selected -> selects `selected_id` as baseline.
+/// - Same row selected -> cancels the selection (`None`).
+/// - Different row selected -> keeps baseline A and returns `OpenCompare(a, b)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompareSpaceAction {
+    Selected(i64),
+    Cleared(i64),
+    OpenCompare(i64, i64),
+}
+
+pub(crate) fn apply_compare_space(
+    baseline_id: &mut Option<i64>,
+    selected_id: i64,
+) -> CompareSpaceAction {
+    match *baseline_id {
+        None => {
+            *baseline_id = Some(selected_id);
+            CompareSpaceAction::Selected(selected_id)
+        }
+        Some(base) if base == selected_id => {
+            *baseline_id = None;
+            CompareSpaceAction::Cleared(selected_id)
+        }
+        Some(base) => CompareSpaceAction::OpenCompare(base, selected_id),
+    }
+}
+
+/// Resolve `(baseline_a_id, target_b_id)` for opening the TUI `[X]` Compare modal.
+/// Uses `pinned_baseline_id` when it is visible and distinct from the selected run;
+/// otherwise pairs the immediately adjacent run in `visible_ids` (previous run as A,
+/// selected run as B in default newest-first order).
+pub(crate) fn resolve_tui_compare_ids(
+    visible_ids: &[i64],
+    selected_idx: usize,
+    pinned_baseline_id: Option<i64>,
+) -> Option<(i64, i64)> {
+    if visible_ids.len() < 2 {
+        return None;
+    }
+    let idx = selected_idx.min(visible_ids.len() - 1);
+    let sel_id = visible_ids[idx];
+    if let Some(base_id) = pinned_baseline_id {
+        if base_id != sel_id && visible_ids.contains(&base_id) {
+            return Some((base_id, sel_id));
+        }
+    }
+    if idx + 1 < visible_ids.len() {
+        Some((visible_ids[idx + 1], sel_id))
+    } else {
+        Some((sel_id, visible_ids[idx - 1]))
+    }
+}
+
+/// Step the Target B run ID forward or backward through `visible_ids`,
+/// skipping `base_id` so A and B stay distinct.
+pub(crate) fn step_compare_target(
+    visible_ids: &[i64],
+    base_id: i64,
+    cur_b_id: i64,
+    forward: bool,
+) -> Option<i64> {
+    let candidates: Vec<i64> = visible_ids
+        .iter()
+        .copied()
+        .filter(|&id| id != base_id)
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let pos = candidates
+        .iter()
+        .position(|&id| id == cur_b_id)
+        .unwrap_or(0);
+    let next = if forward {
+        (pos + 1) % candidates.len()
+    } else if pos == 0 {
+        candidates.len() - 1
+    } else {
+        pos - 1
+    };
+    Some(candidates[next])
+}
+
+/// Clamp the Compare modal's row cursor and adjust its scroll offset so the
+/// highlighted row (plus its section heading when stepping upward) stays in view.
+/// Each entry in `selectable_lines` is `(line_idx, has_section_header_above)`.
+pub(crate) fn compute_compare_viewport(
+    cursor: usize,
+    current_scroll: usize,
+    selectable_lines: &[(usize, bool)],
+    total_lines: usize,
+    body_h: usize,
+) -> (usize, usize) {
+    if selectable_lines.is_empty() {
+        return (0, 0);
+    }
+    let last_sel = selectable_lines.len() - 1;
+    let clamped_cursor = cursor.min(last_sel);
+    let max_scroll = total_lines.saturating_sub(body_h);
+    if body_h == 0 || max_scroll == 0 {
+        return (clamped_cursor, 0);
+    }
+    let (line_idx, has_header_above) = selectable_lines[clamped_cursor];
+    let mut scroll = current_scroll.min(max_scroll);
+
+    if clamped_cursor == 0 {
+        // Reveal notes + table header at the top whenever the first row still fits.
+        scroll = if line_idx < body_h {
+            0
+        } else {
+            line_idx + 1 - body_h
+        };
+    } else if clamped_cursor == last_sel {
+        // Reveal the full bottom of the modal while keeping the last row visible.
+        scroll = max_scroll.min(line_idx);
+    } else {
+        let top_anchor = if has_header_above {
+            line_idx.saturating_sub(1)
+        } else {
+            line_idx
+        };
+        if line_idx < scroll
+            || (has_header_above && top_anchor < scroll && line_idx == scroll && body_h >= 2)
+        {
+            scroll = top_anchor;
+        } else if line_idx >= scroll + body_h {
+            scroll = line_idx + 1 - body_h;
+        }
+    }
+
+    (clamped_cursor, scroll.min(max_scroll))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -831,6 +973,13 @@ pub struct BlipTuiApp {
     note_edit_error: Option<NoteSaveError>,
     note_edit_feedback: Option<(String, bool)>,
     note_edit_return_to_detail: bool,
+    compare_baseline_id: Option<i64>,
+    compare_a_id: Option<i64>,
+    compare_b_id: Option<i64>,
+    compare_return_to_detail: bool,
+    compare_cursor: usize,
+    compare_scroll: usize,
+    compare_feedback: Option<(String, bool, Instant)>,
 }
 
 const SCOPED_FILTER_FIELDS: &[&str] = &[
@@ -1552,6 +1701,11 @@ const HELP_RIGHT_KEYS: &[HelpRowSpec] = &[
         keywords: "comment annotate label memo",
     },
     HelpRowSpec {
+        col1: "Space / X",
+        col2: "Select 2 runs to compare / quick compare",
+        keywords: "compare diff side by side baseline pin delta space",
+    },
+    HelpRowSpec {
         col1: "E",
         col2: "Export preview modal",
         keywords: "save copy export csv json markdown",
@@ -1581,8 +1735,13 @@ const HELP_RIGHT_KEYS: &[HelpRowSpec] = &[
 const HELP_MODAL_KEYS: &[HelpRowSpec] = &[
     HelpRowSpec {
         col1: "[Enter] Detail",
-        col2: "←/→ Prev/Next  N Note  E Export  P Privacy  ? Help",
-        keywords: "run details modal left right browse",
+        col2: "←/→ Prev/Next  X Compare  Space Sel  N Note  E Export  P Priv",
+        keywords: "run details modal left right browse compare select pin",
+    },
+    HelpRowSpec {
+        col1: "[X] Compare",
+        col2: "←/→ Step B  ↑/↓ Row  S Swap A↔B  Y Copy MD  P Privacy  Esc Close",
+        keywords: "compare diff baseline target swap markdown copy row scroll",
     },
     HelpRowSpec {
         col1: "[N] Note",
@@ -1739,6 +1898,11 @@ const HELP_CLI_ROWS: &[HelpRowSpec] = &[
         col1: "blip --history",
         col2: "Print history (--json, --md, --privacy, --server, --db)",
         keywords: "sqlite table log",
+    },
+    HelpRowSpec {
+        col1: "blip --compare",
+        col2: "Compare runs (prev vs latest, or IDs; --json, --md, --privacy)",
+        keywords: "compare diff baseline delta side by side",
     },
     HelpRowSpec {
         col1: "blip --export PATH",
@@ -2096,6 +2260,8 @@ pub(crate) enum SpotlightAction {
     OpenExport(Option<ExportFormat>),
     TogglePrivacy,
     EditSelectedNote,
+    CompareRuns,
+    PinCompareBaseline,
     OpenUpdate,
     OpenHelp { tab: u8, query: Option<String> },
     Quit,
@@ -2118,6 +2284,7 @@ impl SpotlightAction {
         matches!(
             self,
             SpotlightAction::TogglePrivacy
+                | SpotlightAction::PinCompareBaseline
                 | SpotlightAction::SetTheme(_)
                 | SpotlightAction::SetDuration(_)
                 | SpotlightAction::SetHeaderView(_)
@@ -2675,6 +2842,13 @@ impl BlipTuiApp {
             note_edit_error: None,
             note_edit_feedback: None,
             note_edit_return_to_detail: false,
+            compare_baseline_id: None,
+            compare_a_id: None,
+            compare_b_id: None,
+            compare_return_to_detail: false,
+            compare_cursor: 0,
+            compare_scroll: 0,
+            compare_feedback: None,
         })
     }
 
@@ -2723,6 +2897,29 @@ impl BlipTuiApp {
             if !self.rows.iter().any(|r| r.id == last.run_id) {
                 self.last_live_run = None;
                 self.prefer_live_on_latest = false;
+            }
+        }
+        if let Some(base_id) = self.compare_baseline_id {
+            if !self.rows.iter().any(|r| r.id == base_id) {
+                self.compare_baseline_id = None;
+            }
+        }
+        if self.modal == ModalKind::Compare {
+            let a_ok = self
+                .compare_a_id
+                .is_some_and(|id| self.rows.iter().any(|r| r.id == id));
+            let b_ok = self
+                .compare_b_id
+                .is_some_and(|id| self.rows.iter().any(|r| r.id == id));
+            if !a_ok || !b_ok {
+                self.compare_a_id = None;
+                self.compare_b_id = None;
+                self.modal = ModalKind::None;
+                if !self.testing {
+                    if let Ok(mut st) = self.runner.state.lock() {
+                        st.status = "Compared run was deleted in another session.".to_string();
+                    }
+                }
             }
         }
 
@@ -3144,6 +3341,43 @@ impl BlipTuiApp {
             quick_action: false,
             disabled_reason: if vis_empty { Some("no run") } else { None },
             is_active: false,
+        });
+        items.push(SpotlightEntry {
+            kind: SpotlightKind::Action,
+            title: "Compare Runs (Side-by-Side)".to_string(),
+            right: "[X]".to_string(),
+            preview: "Compare pinned baseline (or previous run) against the highlighted run"
+                .to_string(),
+            keywords: "compare diff baseline delta side by side before after".to_string(),
+            action: SpotlightAction::CompareRuns,
+            quick_action: self.visible_row_indices().len() >= 2,
+            disabled_reason: if self.visible_row_indices().len() < 2 {
+                Some("need 2+ runs")
+            } else {
+                None
+            },
+            is_active: false,
+        });
+        items.push(SpotlightEntry {
+            kind: SpotlightKind::Action,
+            title: if self.compare_baseline_id.is_some() {
+                "Select / Clear Compare Baseline".to_string()
+            } else {
+                "Select Run for Side-by-Side Compare".to_string()
+            },
+            right: "[Space]".to_string(),
+            preview: match self.compare_baseline_id {
+                Some(id) => format!(
+                    "Selected: #{id} — press Space on same row to clear, or on another row to compare"
+                ),
+                None => "Check the highlighted run as Baseline A, then press Space on another row"
+                    .to_string(),
+            },
+            keywords: "pin baseline compare mark anchor select space".to_string(),
+            action: SpotlightAction::PinCompareBaseline,
+            quick_action: false,
+            disabled_reason: if vis_empty { Some("no run") } else { None },
+            is_active: self.compare_baseline_id.is_some(),
         });
         items.push(SpotlightEntry {
             kind: SpotlightKind::Action,
@@ -3607,6 +3841,18 @@ impl BlipTuiApp {
             }
             SpotlightAction::EditSelectedNote => {
                 self.open_note_modal(false);
+            }
+            SpotlightAction::CompareRuns => {
+                self.open_compare_modal(false);
+            }
+            SpotlightAction::PinCompareBaseline => {
+                if let Some(msg) = self.handle_compare_space(false) {
+                    if self.modal == ModalKind::Compare {
+                        self.spotlight_feedback = None;
+                    } else {
+                        self.spotlight_feedback = Some((msg, true));
+                    }
+                }
             }
             SpotlightAction::OpenUpdate => {
                 let needs_fetch = self.update_info.as_ref().is_none_or(|i| i.latest.is_none());
@@ -4602,6 +4848,9 @@ impl BlipTuiApp {
                             self.last_live_run = None;
                             self.prefer_live_on_latest = false;
                         }
+                        if self.compare_baseline_id == Some(id) {
+                            self.compare_baseline_id = None;
+                        }
                         self.reload_scoped_rows();
                         let new_len = self.visible_row_indices().len();
                         if self.selected_idx >= new_len {
@@ -4655,6 +4904,109 @@ impl BlipTuiApp {
                 }
                 KeyCode::Char('n' | 'N') => {
                     self.open_note_modal(true);
+                }
+                KeyCode::Char('x' | 'X') => {
+                    self.open_compare_modal(true);
+                }
+                KeyCode::Char(' ') => {
+                    self.handle_compare_space(true);
+                }
+                _ => {}
+            }
+            return false;
+        }
+
+        if self.modal == ModalKind::Compare {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q' | 'Q' | 'x' | 'X') => {
+                    self.close_compare_modal();
+                }
+                KeyCode::Left => {
+                    if let (Some(a_id), Some(b_id)) = (self.compare_a_id, self.compare_b_id) {
+                        let vis_ids: Vec<i64> = self
+                            .visible_row_indices()
+                            .into_iter()
+                            .map(|i| self.rows[i].id)
+                            .collect();
+                        if let Some(next_b) = step_compare_target(&vis_ids, a_id, b_id, false) {
+                            if next_b != b_id {
+                                self.compare_b_id = Some(next_b);
+                                self.compare_cursor = 0;
+                                self.compare_scroll = 0;
+                                self.compare_feedback = None;
+                            }
+                        }
+                    }
+                }
+                KeyCode::Right => {
+                    if let (Some(a_id), Some(b_id)) = (self.compare_a_id, self.compare_b_id) {
+                        let vis_ids: Vec<i64> = self
+                            .visible_row_indices()
+                            .into_iter()
+                            .map(|i| self.rows[i].id)
+                            .collect();
+                        if let Some(next_b) = step_compare_target(&vis_ids, a_id, b_id, true) {
+                            if next_b != b_id {
+                                self.compare_b_id = Some(next_b);
+                                self.compare_cursor = 0;
+                                self.compare_scroll = 0;
+                                self.compare_feedback = None;
+                            }
+                        }
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k' | 'K') => {
+                    self.compare_cursor = self.compare_cursor.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j' | 'J') => {
+                    self.compare_cursor = self.compare_cursor.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.compare_cursor = self.compare_cursor.saturating_sub(6);
+                }
+                KeyCode::PageDown => {
+                    self.compare_cursor = self.compare_cursor.saturating_add(6);
+                }
+                KeyCode::Home => {
+                    self.compare_cursor = 0;
+                    self.compare_scroll = 0;
+                }
+                KeyCode::End => {
+                    self.compare_cursor = usize::MAX;
+                }
+                KeyCode::Char('s' | 'S') => {
+                    std::mem::swap(&mut self.compare_a_id, &mut self.compare_b_id);
+                    self.compare_cursor = 0;
+                    self.compare_scroll = 0;
+                    self.compare_feedback = None;
+                }
+                KeyCode::Char('p' | 'P') => {
+                    self.privacy = !self.privacy;
+                    let _ = self
+                        .store
+                        .set_pref("privacy", if self.privacy { "true" } else { "false" });
+                    self.compare_feedback = None;
+                }
+                KeyCode::Char('y' | 'Y' | 'c' | 'C') => {
+                    if let (Some(a), Some(b)) = (
+                        self.compare_a_id
+                            .and_then(|id| self.rows.iter().find(|r| r.id == id)),
+                        self.compare_b_id
+                            .and_then(|id| self.rows.iter().find(|r| r.id == id)),
+                    ) {
+                        let report = build_comparison(a, b, self.privacy, self.speed_unit);
+                        let md = render_compare_markdown(&report);
+                        let ok = copy_to_clipboard(&md);
+                        let msg = if ok {
+                            "Copied Markdown comparison to clipboard".to_string()
+                        } else {
+                            "Clipboard unavailable (use `blip --compare --md`)".to_string()
+                        };
+                        self.compare_feedback = Some((msg, ok, Instant::now()));
+                    }
+                }
+                KeyCode::Char('?') => {
+                    self.open_help_modal();
                 }
                 _ => {}
             }
@@ -5489,6 +5841,10 @@ impl BlipTuiApp {
                     }
                 } else if self.live_row.as_ref().is_some_and(|lr| lr.failed.is_some()) {
                     self.live_row = None;
+                } else if let Some(base_id) = self.compare_baseline_id.take() {
+                    if let Ok(mut st) = self.runner.state.lock() {
+                        st.status = format!("Cleared compare selection (#{base_id}).");
+                    }
                 }
             }
             KeyCode::Char('r' | 'R') => {
@@ -5535,6 +5891,12 @@ impl BlipTuiApp {
             }
             KeyCode::Char('n' | 'N') => {
                 self.open_note_modal(false);
+            }
+            KeyCode::Char('x' | 'X') => {
+                self.open_compare_modal(false);
+            }
+            KeyCode::Char(' ') => {
+                self.handle_compare_space(false);
             }
             KeyCode::Char('y' | 'Y') => {
                 let mode = cycle_glyph_mode();
@@ -5862,6 +6224,7 @@ impl BlipTuiApp {
 
         match self.modal {
             ModalKind::Detail => self.render_detail_modal(f, area, &colors, border_type),
+            ModalKind::Compare => self.render_compare_modal(f, area, &colors, border_type),
             ModalKind::EditNote => self.render_note_modal(f, area, &colors, border_type),
             ModalKind::Update => self.render_update_modal(f, area, &colors, border_type),
             ModalKind::Servers => self.render_servers_modal(f, area, &colors, border_type),
@@ -8075,6 +8438,9 @@ impl BlipTuiApp {
             let row = &self.rows[real_idx];
             let actual_idx = self.scroll_offset + vis_idx;
             let selected = actual_idx == self.selected_idx;
+            let is_checked = self.compare_baseline_id == Some(row.id)
+                || (self.modal == ModalKind::Compare
+                    && (self.compare_a_id == Some(row.id) || self.compare_b_id == Some(row.id)));
             let is_peak = peak_id == Some(row.id) && self.rows.len() > 1;
             let row_rect = Rect::new(
                 inner.x,
@@ -8082,7 +8448,17 @@ impl BlipTuiApp {
                 inner.width,
                 1,
             );
-            let (prefix_ch, prefix_col) = if selected {
+            let checked_bg = if self.theme == "solarized-light" {
+                ratatui::style::Color::Indexed(194)
+            } else {
+                ratatui::style::Color::Indexed(23)
+            };
+            let (prefix_ch, prefix_col) = if is_checked {
+                (
+                    if use_unicode() { "✓" } else { "v" }.to_string(),
+                    colors.down,
+                )
+            } else if selected {
                 (to_ascii("▸"), colors.accent)
             } else if is_peak {
                 (
@@ -8102,10 +8478,16 @@ impl BlipTuiApp {
                 let mut s = if selected {
                     let eff_fg = if self.no_color { colors.select_fg } else { fg };
                     Style::default().fg(eff_fg).bg(colors.select_bg)
+                } else if is_checked {
+                    if self.no_color {
+                        Style::default().fg(fg).add_modifier(Modifier::UNDERLINED)
+                    } else {
+                        Style::default().fg(fg).bg(checked_bg)
+                    }
                 } else {
                     Style::default().fg(fg)
                 };
-                if bold {
+                if bold || (is_checked && fg == colors.down) {
                     s = s.add_modifier(Modifier::BOLD);
                 }
                 s
@@ -8410,11 +8792,18 @@ impl BlipTuiApp {
                 .into_iter()
                 .map(|(s, st)| Span::styled(s, st))
                 .collect();
-            if selected && (inner.width as usize) > used_w {
-                spans.push(Span::styled(
-                    " ".repeat((inner.width as usize) - used_w),
-                    Style::default().bg(colors.select_bg),
-                ));
+            if (inner.width as usize) > used_w {
+                if selected {
+                    spans.push(Span::styled(
+                        " ".repeat((inner.width as usize) - used_w),
+                        Style::default().bg(colors.select_bg),
+                    ));
+                } else if is_checked && !self.no_color {
+                    spans.push(Span::styled(
+                        " ".repeat((inner.width as usize) - used_w),
+                        Style::default().bg(checked_bg),
+                    ));
+                }
             }
             f.render_widget(Paragraph::new(Line::from(spans)), row_rect);
         }
@@ -8445,10 +8834,25 @@ impl BlipTuiApp {
             {
                 let (ci, cv) = split_legacy_iface_vpn(&sel.iface, &sel.vpn);
                 let sep = Span::styled(to_ascii(" • "), Style::default().fg(colors.muted));
-                let mut preview_spans = vec![Span::styled(
+                let mut preview_spans: Vec<Span<'static>> = Vec::new();
+                if let Some(base_id) = self.compare_baseline_id {
+                    let pin_sym = if use_unicode() { "✓ " } else { "v " };
+                    preview_spans.push(Span::styled(
+                        format!("{pin_sym}Compare #{base_id}"),
+                        Style::default()
+                            .fg(colors.down)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    preview_spans.push(Span::styled(
+                        " (Space on another row to compare)",
+                        Style::default().fg(colors.muted),
+                    ));
+                    preview_spans.push(sep.clone());
+                }
+                preview_spans.push(Span::styled(
                     "Selected: ",
                     Style::default().fg(colors.muted),
-                )];
+                ));
                 if !sel.note.is_empty() {
                     let note_max = ((inner.width as usize) / 2).clamp(24, 60);
                     let disp_note = if sel.note.chars().count() > note_max {
@@ -9349,9 +9753,9 @@ impl BlipTuiApp {
                 sep_area,
             );
             let detail_footer = if inner.width >= 76 {
-                "←/→ Prev/Next   N Note   E Export   ? Explain   P Privacy   Esc/Enter Close"
+                "←/→ Nav   X Compare   Space Sel   N Note   E Export   P Privacy   Esc Close"
             } else {
-                "←/→ Nav  N Note  E Export  ? Help  P Priv  Esc Close"
+                "←/→ Nav  X Cmp  N Note  E Exp  P Priv  Esc Close"
             };
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -9360,6 +9764,1124 @@ impl BlipTuiApp {
                 )))
                 .centered(),
                 footer_area,
+            );
+        }
+    }
+
+    fn handle_compare_space(&mut self, from_detail: bool) -> Option<String> {
+        let vis = self.visible_row_indices();
+        let &real_idx = vis.get(self.selected_idx)?;
+        let id = self.rows[real_idx].id;
+        match apply_compare_space(&mut self.compare_baseline_id, id) {
+            CompareSpaceAction::Selected(sel_id) => {
+                let msg = format!(
+                    "Selected run #{sel_id} — move to another run and press [Space] to compare."
+                );
+                if !self.testing {
+                    if let Ok(mut st) = self.runner.state.lock() {
+                        st.status = to_ascii(&msg);
+                    }
+                }
+                Some(msg)
+            }
+            CompareSpaceAction::Cleared(sel_id) => {
+                let msg = format!("Cleared compare selection (#{sel_id}).");
+                if !self.testing {
+                    if let Ok(mut st) = self.runner.state.lock() {
+                        st.status = msg.clone();
+                    }
+                }
+                Some(msg)
+            }
+            CompareSpaceAction::OpenCompare(a_id, b_id) => {
+                self.compare_a_id = Some(a_id);
+                self.compare_b_id = Some(b_id);
+                self.compare_return_to_detail = from_detail;
+                self.compare_cursor = 0;
+                self.compare_scroll = 0;
+                self.compare_feedback = None;
+                self.modal = ModalKind::Compare;
+                let msg = format!("Comparing run #{a_id} vs #{b_id}.");
+                if !self.testing {
+                    if let Ok(mut st) = self.runner.state.lock() {
+                        st.status = msg.clone();
+                    }
+                }
+                Some(msg)
+            }
+        }
+    }
+
+    fn close_compare_modal(&mut self) {
+        // Keep the first selection (`compare_baseline_id`) checked, unselect the
+        // second run (`compare_a_id`/`compare_b_id` cleared), and park the cursor
+        // on the second run so the user can move elsewhere and hit [Space] again.
+        let second_id = self.compare_b_id;
+        self.compare_a_id = None;
+        self.compare_b_id = None;
+        self.compare_cursor = 0;
+        self.compare_scroll = 0;
+        self.compare_feedback = None;
+        if let Some(target_id) = second_id {
+            let vis = self.visible_row_indices();
+            if let Some(pos) = vis.iter().position(|&idx| self.rows[idx].id == target_id) {
+                self.selected_idx = pos;
+            }
+        }
+        self.modal = if self.compare_return_to_detail {
+            ModalKind::Detail
+        } else {
+            ModalKind::None
+        };
+    }
+
+    fn open_compare_modal(&mut self, from_detail: bool) {
+        let vis_ids: Vec<i64> = self
+            .visible_row_indices()
+            .into_iter()
+            .map(|i| self.rows[i].id)
+            .collect();
+        let Some((a_id, b_id)) =
+            resolve_tui_compare_ids(&vis_ids, self.selected_idx, self.compare_baseline_id)
+        else {
+            if !self.testing {
+                if let Ok(mut st) = self.runner.state.lock() {
+                    st.status = "Need at least 2 visible runs to compare.".to_string();
+                }
+            }
+            return;
+        };
+        self.compare_a_id = Some(a_id);
+        self.compare_b_id = Some(b_id);
+        self.compare_return_to_detail = from_detail;
+        self.compare_cursor = 0;
+        self.compare_scroll = 0;
+        self.compare_feedback = None;
+        self.modal = ModalKind::Compare;
+    }
+
+    fn render_compare_modal(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        colors: &TuiColors,
+        border_type: BorderType,
+    ) {
+        let (Some(a_row), Some(b_row)) = (
+            self.compare_a_id
+                .and_then(|id| self.rows.iter().find(|r| r.id == id)),
+            self.compare_b_id
+                .and_then(|id| self.rows.iter().find(|r| r.id == id)),
+        ) else {
+            return;
+        };
+        let report = build_comparison(a_row, b_row, self.privacy, self.speed_unit);
+        let uni = use_unicode();
+        let w = 98u16.min(area.width.saturating_sub(4));
+        let h = 26u16.min(area.height.saturating_sub(2));
+        let rect = Rect::new(
+            area.width.saturating_sub(w) / 2,
+            area.height.saturating_sub(h) / 2,
+            w,
+            h,
+        );
+        f.render_widget(Clear, rect);
+
+        let d = &report.deltas;
+        // Tally across every comparable metric row that displays a winner dot
+        // in the table so the top-right badge always matches the visible `●` dots 1:1.
+        let all_sentiments = [
+            d.download_mbps.sentiment,
+            d.upload_mbps.sentiment,
+            d.ping_ms.sentiment,
+            d.jitter_ms.sentiment,
+            d.packet_loss_pct.sentiment,
+            d.down_loaded_med_ms.sentiment,
+            d.down_loaded_p95_ms.sentiment,
+            d.up_loaded_med_ms.sentiment,
+            d.up_loaded_p95_ms.sentiment,
+            d.down_bloat_ms.sentiment,
+            d.up_bloat_ms.sentiment,
+            d.score_sentiment,
+        ];
+        let b_wins = all_sentiments
+            .iter()
+            .filter(|&&s| s == DeltaSentiment::Better)
+            .count();
+        let a_wins = all_sentiments
+            .iter()
+            .filter(|&&s| s == DeltaSentiment::Worse)
+            .count();
+        let dash = if uni { "–" } else { "-" };
+        let (verdict_txt, verdict_col) = if b_wins > a_wins {
+            (format!("B wins {b_wins}{dash}{a_wins}"), colors.down)
+        } else if a_wins > b_wins {
+            (format!("A wins {a_wins}{dash}{b_wins}"), colors.accent)
+        } else if a_wins > 0 {
+            (format!("Split {a_wins}{dash}{b_wins}"), colors.warn)
+        } else {
+            ("Even".to_string(), colors.muted)
+        };
+
+        let title_icon = if uni { "⇄ " } else { "<> " };
+        let mut right_spans = vec![Span::styled(
+            format!(" {verdict_txt} "),
+            Style::default()
+                .fg(verdict_col)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if self.privacy {
+            right_spans.push(Span::styled(
+                to_ascii("· "),
+                Style::default().fg(colors.muted),
+            ));
+            right_spans.push(Span::styled(
+                format!("{} PRIVACY ", glyph("lock")),
+                Style::default()
+                    .fg(colors.warn)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(border_type)
+            .border_style(Style::default().fg(colors.accent))
+            .title(Span::styled(
+                format!(
+                    " {title_icon}COMPARE #{} vs #{} ",
+                    report.baseline_id, report.target_id
+                ),
+                Style::default()
+                    .fg(colors.accent)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .title(Line::from(right_spans).right_aligned());
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        if inner.height < 6 || inner.width < 36 {
+            return;
+        }
+
+        let content_w = inner.width.saturating_sub(4) as usize;
+        let sep_y = inner.y + inner.height.saturating_sub(2);
+        let footer_y = inner.y + inner.height.saturating_sub(1);
+        let body_h = sep_y.saturating_sub(inner.y) as usize;
+
+        let is_light = self.theme == "solarized-light";
+        let hdr_bg = if self.no_color {
+            ratatui::style::Color::Reset
+        } else if is_light {
+            ratatui::style::Color::Indexed(253)
+        } else {
+            ratatui::style::Color::Indexed(235)
+        };
+
+        let trunc_cell = |s: &str, max_w: usize, uni: bool| -> String {
+            let total_w = Span::raw(s).width();
+            if total_w <= max_w {
+                return s.to_string();
+            }
+            let ell = if uni { "…" } else { "." };
+            let keep = max_w.saturating_sub(1);
+            let mut out = String::new();
+            let mut used = 0usize;
+            for g in Span::raw(s).styled_graphemes(Style::default()) {
+                let gw = Span::raw(g.symbol).width();
+                if used + gw > keep {
+                    break;
+                }
+                out.push_str(g.symbol);
+                used += gw;
+            }
+            out.push_str(ell);
+            out
+        };
+        let pad_left_cells = |s: &str, width: usize| -> String {
+            let w = Span::raw(s).width();
+            if w >= width {
+                s.to_string()
+            } else {
+                format!("{}{s}", " ".repeat(width - w))
+            }
+        };
+        let pad_right_cells = |s: &str, width: usize| -> String {
+            let w = Span::raw(s).width();
+            if w >= width {
+                s.to_string()
+            } else {
+                format!("{s}{}", " ".repeat(width - w))
+            }
+        };
+        let sentiment_col = |s: DeltaSentiment| -> ratatui::style::Color {
+            match s {
+                DeltaSentiment::Better => colors.down,
+                DeltaSentiment::Worse => colors.warn,
+                DeltaSentiment::Same | DeltaSentiment::Unknown => colors.muted,
+            }
+        };
+
+        let vbar = if uni { " │ " } else { " | " };
+        let hch = if uni { "─" } else { "-" };
+        let jch = if uni { "─┼─" } else { "-+-" };
+
+        // Each entry is `(line, is_selectable, has_section_header_above)`.
+        let mut lines: Vec<(Line<'static>, bool, bool)> = Vec::with_capacity(32);
+
+        // 1. Optional side-by-side Notes band (shown only when either run has a note)
+        if !report.baseline_note.is_empty() || !report.target_note.is_empty() {
+            let half_l = content_w.saturating_sub(3) / 2;
+            let half_r = content_w.saturating_sub(3 + half_l);
+            let note_icon = if uni { "✎ " } else { "+ " };
+            let note_l_w = half_l.saturating_sub(5).max(10);
+            let note_r_w = half_r.saturating_sub(5).max(10);
+            let a_notes = if report.baseline_note.is_empty() {
+                Vec::new()
+            } else {
+                wrap_text_lines(&report.baseline_note, note_l_w, 2, true)
+            };
+            let b_notes = if report.target_note.is_empty() {
+                Vec::new()
+            } else {
+                wrap_text_lines(&report.target_note, note_r_w, 2, true)
+            };
+            let note_rows = a_notes.len().max(b_notes.len());
+            for i in 0..note_rows {
+                let mut row_spans = Vec::with_capacity(8);
+                if let Some(chunk) = a_notes.get(i) {
+                    if i == 0 {
+                        row_spans.push(Span::styled(note_icon, Style::default().fg(colors.accent)));
+                        row_spans.push(Span::styled("A: ", Style::default().fg(colors.muted)));
+                    } else {
+                        row_spans.push(Span::raw("     "));
+                    }
+                    row_spans.push(Span::styled(
+                        pad_right_cells(chunk, note_l_w),
+                        Style::default().fg(colors.white),
+                    ));
+                } else {
+                    row_spans.push(Span::raw(" ".repeat(half_l)));
+                }
+                row_spans.push(Span::styled(vbar, Style::default().fg(colors.muted)));
+                if let Some(chunk) = b_notes.get(i) {
+                    if i == 0 {
+                        row_spans.push(Span::styled(note_icon, Style::default().fg(colors.down)));
+                        row_spans.push(Span::styled("B: ", Style::default().fg(colors.muted)));
+                    } else {
+                        row_spans.push(Span::raw("     "));
+                    }
+                    row_spans.push(Span::styled(
+                        pad_right_cells(chunk, note_r_w),
+                        Style::default().fg(colors.white),
+                    ));
+                } else {
+                    row_spans.push(Span::raw(" ".repeat(half_r)));
+                }
+                lines.push((Line::from(row_spans), false, false));
+            }
+        }
+
+        // 2. Responsive structured table columns: Metric │ Baseline #A │ Target #B │ Delta
+        let label_w = if content_w >= 82 { 15usize } else { 14usize };
+        let val_w = if content_w >= 82 { 17usize } else { 16usize };
+        let delta_w = content_w.saturating_sub(label_w + val_w * 2 + 9).max(12);
+        let junc_rule = format!(
+            "{}{jch}{}{jch}{}{jch}{}",
+            hch.repeat(label_w),
+            hch.repeat(val_w),
+            hch.repeat(val_w),
+            hch.repeat(delta_w)
+        );
+        let full_rule = hch.repeat(content_w);
+
+        if !lines.is_empty() {
+            lines.push((
+                Line::from(Span::styled(
+                    full_rule.clone(),
+                    Style::default().fg(colors.muted),
+                )),
+                false,
+                false,
+            ));
+        }
+        // Shaded table header row
+        let h_metric = pad_right_cells("Metric", label_w);
+        let h_a = pad_left_cells(
+            &trunc_cell(&format!("Baseline #{}", report.baseline_id), val_w, uni),
+            val_w,
+        );
+        let h_b = pad_left_cells(
+            &trunc_cell(&format!("Target #{}", report.target_id), val_w, uni),
+            val_w,
+        );
+        let h_d = pad_right_cells("Delta", delta_w);
+        let hdr_sep = Style::default().fg(colors.muted).bg(hdr_bg);
+        lines.push((
+            Line::from(vec![
+                Span::styled(
+                    h_metric,
+                    Style::default()
+                        .fg(colors.muted)
+                        .bg(hdr_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(vbar, hdr_sep),
+                Span::styled(
+                    h_a,
+                    Style::default()
+                        .fg(colors.accent)
+                        .bg(hdr_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(vbar, hdr_sep),
+                Span::styled(
+                    h_b,
+                    Style::default()
+                        .fg(colors.white)
+                        .bg(hdr_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(vbar, hdr_sep),
+                Span::styled(
+                    h_d,
+                    Style::default()
+                        .fg(colors.muted)
+                        .bg(hdr_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            false,
+            false,
+        ));
+        lines.push((
+            Line::from(Span::styled(
+                junc_rule.clone(),
+                Style::default().fg(colors.muted),
+            )),
+            false,
+            false,
+        ));
+
+        let push_section =
+            |lines: &mut Vec<(Line<'static>, bool, bool)>, title: &str, with_spacer: bool| {
+                if with_spacer {
+                    lines.push((
+                        Line::from(vec![
+                            Span::raw(" ".repeat(label_w)),
+                            Span::styled(vbar, Style::default().fg(colors.muted)),
+                            Span::raw(" ".repeat(val_w)),
+                            Span::styled(vbar, Style::default().fg(colors.muted)),
+                            Span::raw(" ".repeat(val_w)),
+                            Span::styled(vbar, Style::default().fg(colors.muted)),
+                            Span::raw(" ".repeat(delta_w)),
+                        ]),
+                        false,
+                        false,
+                    ));
+                }
+                lines.push((
+                    Line::from(vec![
+                        Span::styled(
+                            pad_right_cells(&trunc_cell(title, label_w, uni), label_w),
+                            Style::default()
+                                .fg(colors.accent)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(vbar, Style::default().fg(colors.muted)),
+                        Span::raw(" ".repeat(val_w)),
+                        Span::styled(vbar, Style::default().fg(colors.muted)),
+                        Span::raw(" ".repeat(val_w)),
+                        Span::styled(vbar, Style::default().fg(colors.muted)),
+                        Span::raw(" ".repeat(delta_w)),
+                    ]),
+                    false,
+                    false,
+                ));
+            };
+
+        let push_metric = |lines: &mut Vec<(Line<'static>, bool, bool)>,
+                           label: &str,
+                           va: String,
+                           vb: String,
+                           delta_raw: String,
+                           numeric_delta: Option<f64>,
+                           sent: DeltaSentiment,
+                           is_score: bool,
+                           has_header_above: bool| {
+            let row_bg = ratatui::style::Color::Reset;
+            let sep_st = Style::default().fg(colors.muted);
+
+            let win_mark = if uni { "● " } else { "* " };
+            let lbl = pad_right_cells(&trunc_cell(&to_ascii(label), label_w, uni), label_w);
+
+            let score_color = |g: &str| -> ratatui::style::Color {
+                match g {
+                    "A+" | "A" => colors.down,
+                    "B" => colors.accent,
+                    "C" | "D" => colors.warn,
+                    "F" => ratatui::style::Color::Indexed(174),
+                    _ => colors.muted,
+                }
+            };
+
+            let (a_span, b_span) = if is_score {
+                // Keep transparent background and avoid stacking two icons;
+                // use the standard `●` winner mark on the winning grade and
+                // color grades cleanly by sentiment / grade tier.
+                let sa_raw = if sent == DeltaSentiment::Worse {
+                    format!("{win_mark}{}", to_ascii(&va))
+                } else {
+                    to_ascii(&va)
+                };
+                let sb_raw = if sent == DeltaSentiment::Better {
+                    format!("{win_mark}{}", to_ascii(&vb))
+                } else {
+                    to_ascii(&vb)
+                };
+                let sa_pad = pad_left_cells(&trunc_cell(&sa_raw, val_w, uni), val_w);
+                let sb_pad = pad_left_cells(&trunc_cell(&sb_raw, val_w, uni), val_w);
+                // Match every other metric row's winner/loser semantics when a
+                // winner exists (so e.g. F -> C never colors winner C amber,
+                // and A+ -> A never colors regressed A green); preserve the
+                // grade's tier color on ties or single-sided scores.
+                let (st_a, st_b) = match sent {
+                    DeltaSentiment::Better => (
+                        Style::default().fg(colors.muted),
+                        Style::default()
+                            .fg(colors.down)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    DeltaSentiment::Worse => (
+                        Style::default()
+                            .fg(colors.down)
+                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(colors.warn),
+                    ),
+                    DeltaSentiment::Same | DeltaSentiment::Unknown => (
+                        Style::default()
+                            .fg(score_color(&va))
+                            .add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(score_color(&vb))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                };
+                (Span::styled(sa_pad, st_a), Span::styled(sb_pad, st_b))
+            } else {
+                let sa_raw = if sent == DeltaSentiment::Worse {
+                    format!("{win_mark}{va}")
+                } else {
+                    va
+                };
+                let sb_raw = if sent == DeltaSentiment::Better {
+                    format!("{win_mark}{vb}")
+                } else {
+                    vb
+                };
+                let sa = pad_left_cells(&trunc_cell(&sa_raw, val_w, uni), val_w);
+                let sb = pad_left_cells(&trunc_cell(&sb_raw, val_w, uni), val_w);
+                let (a_st, b_st) = match sent {
+                    DeltaSentiment::Better => (
+                        Style::default().fg(colors.muted).bg(row_bg),
+                        Style::default()
+                            .fg(colors.down)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    DeltaSentiment::Worse => (
+                        Style::default()
+                            .fg(colors.down)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(colors.warn).bg(row_bg),
+                    ),
+                    DeltaSentiment::Same | DeltaSentiment::Unknown => (
+                        Style::default()
+                            .fg(if sa.trim() == "—" || sa.trim() == "-" {
+                                colors.muted
+                            } else {
+                                colors.white
+                            })
+                            .bg(row_bg),
+                        Style::default()
+                            .fg(if sb.trim() == "—" || sb.trim() == "-" {
+                                colors.muted
+                            } else {
+                                colors.white
+                            })
+                            .bg(row_bg),
+                    ),
+                };
+                (Span::styled(sa, a_st), Span::styled(sb, b_st))
+            };
+
+            let delta_disp = match (sent, numeric_delta) {
+                (DeltaSentiment::Better | DeltaSentiment::Worse, Some(v)) if uni => {
+                    let dir = if v > 0.0 {
+                        "▲ "
+                    } else if v < 0.0 {
+                        "▼ "
+                    } else {
+                        ""
+                    };
+                    format!("{dir}{delta_raw}")
+                }
+                (DeltaSentiment::Same, _) if delta_raw == "same" => {
+                    if uni {
+                        "· same".to_string()
+                    } else {
+                        ". same".to_string()
+                    }
+                }
+                _ => delta_raw,
+            };
+            let sd = pad_right_cells(&trunc_cell(&delta_disp, delta_w, uni), delta_w);
+            let d_style = if matches!(sent, DeltaSentiment::Better | DeltaSentiment::Worse) {
+                Style::default()
+                    .fg(sentiment_col(sent))
+                    .bg(row_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(colors.muted).bg(row_bg)
+            };
+
+            lines.push((
+                Line::from(vec![
+                    Span::styled(lbl, Style::default().fg(colors.muted).bg(row_bg)),
+                    Span::styled(vbar, sep_st),
+                    a_span,
+                    Span::styled(vbar, sep_st),
+                    b_span,
+                    Span::styled(vbar, sep_st),
+                    Span::styled(sd, d_style),
+                ]),
+                true,
+                has_header_above,
+            ));
+        };
+
+        let unit = report.speed_unit;
+        let compact_delta = delta_w < 24;
+        let fmt_spd_d = |m: &crate::compare::MetricDelta| -> String {
+            if compact_delta {
+                format_speed_delta_compact(m, unit)
+            } else {
+                format_speed_delta(m, unit)
+            }
+        };
+        let fmt_ms_d = |m: &crate::compare::MetricDelta| -> String {
+            if compact_delta {
+                format_ms_delta_compact(m)
+            } else {
+                format_ms_delta(m)
+            }
+        };
+        // Tested At row right inside the table, above THROUGHPUT
+        push_metric(
+            &mut lines,
+            "Tested At",
+            report.baseline_at.clone(),
+            report.target_at.clone(),
+            format_time_span_delta(&report.baseline_at, &report.target_at),
+            None,
+            DeltaSentiment::Same,
+            false,
+            false,
+        );
+        push_section(&mut lines, "THROUGHPUT", true);
+        push_metric(
+            &mut lines,
+            "Download",
+            format_speed_val(d.download_mbps.baseline, unit),
+            format_speed_val(d.download_mbps.target, unit),
+            fmt_spd_d(&d.download_mbps),
+            d.download_mbps.delta,
+            d.download_mbps.sentiment,
+            false,
+            true,
+        );
+        if report.down_range_a.is_some() || report.down_range_b.is_some() {
+            push_metric(
+                &mut lines,
+                "Download Range",
+                format_range_str(report.down_range_a, unit),
+                format_range_str(report.down_range_b, unit),
+                to_ascii("·"),
+                None,
+                DeltaSentiment::Same,
+                false,
+                false,
+            );
+        }
+        push_metric(
+            &mut lines,
+            "Upload",
+            format_speed_val(d.upload_mbps.baseline, unit),
+            format_speed_val(d.upload_mbps.target, unit),
+            fmt_spd_d(&d.upload_mbps),
+            d.upload_mbps.delta,
+            d.upload_mbps.sentiment,
+            false,
+            false,
+        );
+        if report.up_range_a.is_some() || report.up_range_b.is_some() {
+            push_metric(
+                &mut lines,
+                "Upload Range",
+                format_range_str(report.up_range_a, unit),
+                format_range_str(report.up_range_b, unit),
+                to_ascii("·"),
+                None,
+                DeltaSentiment::Same,
+                false,
+                false,
+            );
+        }
+        if report.down_streams_a.is_some()
+            || report.down_streams_b.is_some()
+            || report.up_streams_a.is_some()
+            || report.up_streams_b.is_some()
+        {
+            push_metric(
+                &mut lines,
+                "Streams",
+                format_streams_pair(report.down_streams_a, report.up_streams_a),
+                format_streams_pair(report.down_streams_b, report.up_streams_b),
+                to_ascii("·"),
+                None,
+                DeltaSentiment::Same,
+                false,
+                false,
+            );
+        }
+
+        push_section(&mut lines, "LATENCY & BLOAT", true);
+        push_metric(
+            &mut lines,
+            "Idle Ping",
+            format_ms_val(d.ping_ms.baseline),
+            format_ms_val(d.ping_ms.target),
+            fmt_ms_d(&d.ping_ms),
+            d.ping_ms.delta,
+            d.ping_ms.sentiment,
+            false,
+            true,
+        );
+        push_metric(
+            &mut lines,
+            "Jitter",
+            format_ms_val(d.jitter_ms.baseline),
+            format_ms_val(d.jitter_ms.target),
+            fmt_ms_d(&d.jitter_ms),
+            d.jitter_ms.delta,
+            d.jitter_ms.sentiment,
+            false,
+            false,
+        );
+        push_metric(
+            &mut lines,
+            "Packet Loss",
+            format_loss_val(d.packet_loss_pct.baseline),
+            format_loss_val(d.packet_loss_pct.target),
+            format_loss_delta(&d.packet_loss_pct),
+            d.packet_loss_pct.delta,
+            d.packet_loss_pct.sentiment,
+            false,
+            false,
+        );
+        if d.down_loaded_med_ms.baseline.is_some() || d.down_loaded_med_ms.target.is_some() {
+            push_metric(
+                &mut lines,
+                "Down Loaded",
+                format_ms_val(d.down_loaded_med_ms.baseline),
+                format_ms_val(d.down_loaded_med_ms.target),
+                fmt_ms_d(&d.down_loaded_med_ms),
+                d.down_loaded_med_ms.delta,
+                d.down_loaded_med_ms.sentiment,
+                false,
+                false,
+            );
+        }
+        if d.down_loaded_p95_ms.baseline.is_some() || d.down_loaded_p95_ms.target.is_some() {
+            push_metric(
+                &mut lines,
+                "Down p95",
+                format_ms_val(d.down_loaded_p95_ms.baseline),
+                format_ms_val(d.down_loaded_p95_ms.target),
+                fmt_ms_d(&d.down_loaded_p95_ms),
+                d.down_loaded_p95_ms.delta,
+                d.down_loaded_p95_ms.sentiment,
+                false,
+                false,
+            );
+        }
+        if d.up_loaded_med_ms.baseline.is_some() || d.up_loaded_med_ms.target.is_some() {
+            push_metric(
+                &mut lines,
+                "Up Loaded",
+                format_ms_val(d.up_loaded_med_ms.baseline),
+                format_ms_val(d.up_loaded_med_ms.target),
+                fmt_ms_d(&d.up_loaded_med_ms),
+                d.up_loaded_med_ms.delta,
+                d.up_loaded_med_ms.sentiment,
+                false,
+                false,
+            );
+        }
+        if d.up_loaded_p95_ms.baseline.is_some() || d.up_loaded_p95_ms.target.is_some() {
+            push_metric(
+                &mut lines,
+                "Up p95",
+                format_ms_val(d.up_loaded_p95_ms.baseline),
+                format_ms_val(d.up_loaded_p95_ms.target),
+                fmt_ms_d(&d.up_loaded_p95_ms),
+                d.up_loaded_p95_ms.delta,
+                d.up_loaded_p95_ms.sentiment,
+                false,
+                false,
+            );
+        }
+        if d.down_bloat_ms.baseline.is_some() || d.down_bloat_ms.target.is_some() {
+            push_metric(
+                &mut lines,
+                "Down Bloat",
+                format_ms_val(d.down_bloat_ms.baseline),
+                format_ms_val(d.down_bloat_ms.target),
+                fmt_ms_d(&d.down_bloat_ms),
+                d.down_bloat_ms.delta,
+                d.down_bloat_ms.sentiment,
+                false,
+                false,
+            );
+        }
+        if d.up_bloat_ms.baseline.is_some() || d.up_bloat_ms.target.is_some() {
+            push_metric(
+                &mut lines,
+                "Up Bloat",
+                format_ms_val(d.up_bloat_ms.baseline),
+                format_ms_val(d.up_bloat_ms.target),
+                fmt_ms_d(&d.up_bloat_ms),
+                d.up_bloat_ms.delta,
+                d.up_bloat_ms.sentiment,
+                false,
+                false,
+            );
+        }
+        if d.score_baseline.is_some() || d.score_target.is_some() {
+            let sa = d.score_baseline.as_deref().unwrap_or("—");
+            let sb = d.score_target.as_deref().unwrap_or("—");
+            let score_delta = match d.score_sentiment {
+                DeltaSentiment::Better => to_ascii(&format!("{sa} → {sb} (better)")),
+                DeltaSentiment::Worse => to_ascii(&format!("{sa} → {sb} (worse)")),
+                DeltaSentiment::Same => "same".to_string(),
+                DeltaSentiment::Unknown => to_ascii("—"),
+            };
+            push_metric(
+                &mut lines,
+                "blip Score",
+                sa.to_string(),
+                sb.to_string(),
+                score_delta,
+                None,
+                d.score_sentiment,
+                true,
+                false,
+            );
+        }
+
+        // 3. CHANGES section (App Readiness, Gateway Diagnosis, Environment Diff)
+        lines.push((
+            Line::from(Span::styled(full_rule, Style::default().fg(colors.muted))),
+            false,
+            false,
+        ));
+        lines.push((
+            Line::from(Span::styled(
+                "CHANGES",
+                Style::default()
+                    .fg(colors.accent)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            false,
+            false,
+        ));
+
+        let change_budget = content_w.saturating_sub(label_w + 3);
+        let arrow_sep = to_ascii(" → ");
+        let arrow_w = Span::raw(arrow_sep.as_str()).width();
+        let half_change = change_budget.saturating_sub(arrow_w) / 2;
+        let rem_change = change_budget.saturating_sub(arrow_w + half_change);
+
+        let mut any_change_row = false;
+        let mut first_change_row = true;
+        let changed_suit: Vec<_> = report.suitability.iter().filter(|s| s.changed).collect();
+        if !changed_suit.is_empty() {
+            any_change_row = true;
+            let mut spans = vec![
+                Span::styled(
+                    pad_right_cells("Readiness", label_w),
+                    Style::default().fg(colors.muted),
+                ),
+                Span::styled(vbar, Style::default().fg(colors.muted)),
+            ];
+            for (idx, s) in changed_suit.iter().enumerate() {
+                if idx > 0 {
+                    spans.push(Span::styled(
+                        to_ascii(" · "),
+                        Style::default().fg(colors.muted),
+                    ));
+                }
+                spans.push(Span::styled(
+                    format!("{}: ", s.label),
+                    Style::default().fg(colors.muted),
+                ));
+                spans.push(Span::styled(
+                    s.baseline.label(),
+                    Style::default().fg(colors.accent),
+                ));
+                spans.push(Span::styled(
+                    to_ascii("→"),
+                    Style::default().fg(colors.muted),
+                ));
+                spans.push(Span::styled(
+                    s.target.label(),
+                    Style::default()
+                        .fg(sentiment_col(s.sentiment))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            lines.push((
+                Line::from(spans),
+                true,
+                std::mem::take(&mut first_change_row),
+            ));
+        }
+
+        if report.diagnosis_a.is_some() || report.diagnosis_b.is_some() {
+            any_change_row = true;
+            let da = to_ascii(report.diagnosis_a.as_deref().unwrap_or("—"));
+            let db = to_ascii(report.diagnosis_b.as_deref().unwrap_or("—"));
+            let da_fit = trunc_cell(&da, half_change.max(8), uni);
+            let db_fit = trunc_cell(&db, rem_change.max(8), uni);
+            lines.push((
+                Line::from(vec![
+                    Span::styled(
+                        pad_right_cells("Diagnosis", label_w),
+                        Style::default().fg(colors.muted),
+                    ),
+                    Span::styled(vbar, Style::default().fg(colors.muted)),
+                    Span::styled(da_fit, Style::default().fg(colors.accent)),
+                    Span::styled(arrow_sep.clone(), Style::default().fg(colors.muted)),
+                    Span::styled(db_fit, Style::default().fg(colors.white)),
+                ]),
+                true,
+                std::mem::take(&mut first_change_row),
+            ));
+        }
+
+        for e in &report.env_diffs {
+            any_change_row = true;
+            let va = format_env_value_tui(e.field, &e.baseline, e.baseline_non_empty, self.privacy);
+            let vb = format_env_value_tui(e.field, &e.target, e.target_non_empty, self.privacy);
+            let va_w = Span::raw(va.as_str()).width();
+            let vb_w = Span::raw(vb.as_str()).width();
+            let (va_fit, vb_fit) = if va_w + arrow_w + vb_w <= change_budget {
+                (va, vb)
+            } else {
+                (
+                    trunc_cell(&va, half_change.max(8), uni),
+                    trunc_cell(&vb, rem_change.max(8), uni),
+                )
+            };
+            let target_col = if self.privacy && e.field != "Interface" && e.target_non_empty {
+                colors.warn
+            } else {
+                colors.white
+            };
+            lines.push((
+                Line::from(vec![
+                    Span::styled(
+                        pad_right_cells(e.field, label_w),
+                        Style::default().fg(colors.muted),
+                    ),
+                    Span::styled(vbar, Style::default().fg(colors.muted)),
+                    Span::styled(va_fit, Style::default().fg(colors.accent)),
+                    Span::styled(arrow_sep.clone(), Style::default().fg(colors.muted)),
+                    Span::styled(vb_fit, Style::default().fg(target_col)),
+                ]),
+                true,
+                std::mem::take(&mut first_change_row),
+            ));
+        }
+
+        if !any_change_row {
+            lines.push((
+                Line::from(Span::styled(
+                    trunc_cell(
+                        "Same server, edge, interface, VPN, public IP, and readiness",
+                        content_w,
+                        uni,
+                    ),
+                    Style::default().fg(colors.muted),
+                )),
+                true,
+                std::mem::take(&mut first_change_row),
+            ));
+        }
+
+        let total_lines = lines.len();
+        let selectable_lines: Vec<(usize, bool)> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (_, sel, hdr))| sel.then_some((idx, *hdr)))
+            .collect();
+        let (cursor, scroll) = compute_compare_viewport(
+            self.compare_cursor,
+            self.compare_scroll,
+            &selectable_lines,
+            total_lines,
+            body_h,
+        );
+        self.compare_cursor = cursor;
+        self.compare_scroll = scroll;
+
+        let sel_line_idx = selectable_lines.get(cursor).map(|&(idx, _)| idx);
+        let max_scroll = total_lines.saturating_sub(body_h);
+        let visible_lines: Vec<Line<'static>> = lines
+            .into_iter()
+            .enumerate()
+            .skip(scroll)
+            .take(body_h)
+            .map(|(idx, (line, _, _))| {
+                if Some(idx) != sel_line_idx {
+                    return line;
+                }
+                let span_count = line.spans.len();
+                let mut sel_spans: Vec<Span<'static>> = Vec::with_capacity(span_count + 1);
+                let mut used_w = 0usize;
+                for (si, sp) in line.spans.into_iter().enumerate() {
+                    used_w += sp.width();
+                    let new_style = if self.no_color {
+                        let mut st = Style::default().fg(colors.select_fg).bg(colors.select_bg);
+                        if (si == 0 && span_count > 1)
+                            || sp.style.add_modifier.contains(Modifier::BOLD)
+                        {
+                            st = st.add_modifier(Modifier::BOLD);
+                        }
+                        st
+                    } else if si == 0 {
+                        let mut st = sp.style.fg(colors.select_fg).bg(colors.select_bg);
+                        if span_count > 1 {
+                            st = st.add_modifier(Modifier::BOLD);
+                        }
+                        st
+                    } else {
+                        sp.style.bg(colors.select_bg)
+                    };
+                    sel_spans.push(Span::styled(sp.content, new_style));
+                }
+                if used_w < content_w {
+                    sel_spans.push(Span::styled(
+                        " ".repeat(content_w - used_w),
+                        Style::default().bg(colors.select_bg),
+                    ));
+                }
+                Line::from(sel_spans)
+            })
+            .collect();
+        f.render_widget(
+            Paragraph::new(visible_lines),
+            Rect::new(
+                inner.x + 2,
+                inner.y,
+                inner.width.saturating_sub(4),
+                body_h as u16,
+            ),
+        );
+        if let Some(s_idx) = sel_line_idx {
+            if s_idx >= scroll && s_idx < scroll + body_h {
+                let gutter_y = inner.y + (s_idx - scroll) as u16;
+                let cursor_ch = if uni { "▸" } else { ">" };
+                let cursor_st = if self.no_color {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(colors.accent)
+                        .add_modifier(Modifier::BOLD)
+                };
+                f.render_widget(
+                    Paragraph::new(Span::styled(cursor_ch, cursor_st)),
+                    Rect::new(inner.x + 1, gutter_y, 1, 1),
+                );
+            }
+        }
+
+        // Separator + optional row/scroll indicator + feedback or footer shortcuts
+        f.render_widget(
+            Paragraph::new(to_ascii(&"─".repeat(inner.width as usize)))
+                .style(Style::default().fg(colors.muted)),
+            Rect::new(inner.x, sep_y, inner.width, 1),
+        );
+        if max_scroll > 0 && !selectable_lines.is_empty() {
+            let mut arrows = String::new();
+            if scroll > 0 {
+                arrows.push_str(&to_ascii("↑"));
+            }
+            if scroll < max_scroll {
+                arrows.push_str(&to_ascii("↓"));
+            }
+            let ind = if arrows.is_empty() {
+                format!(" {}/{} ", cursor + 1, selectable_lines.len())
+            } else {
+                format!(" {arrows} {}/{} ", cursor + 1, selectable_lines.len())
+            };
+            let ind_w = Span::raw(ind.as_str()).width() as u16;
+            if inner.width > ind_w + 4 {
+                f.render_widget(
+                    Paragraph::new(Span::styled(ind, Style::default().fg(colors.accent))),
+                    Rect::new(inner.x + inner.width - ind_w - 2, sep_y, ind_w, 1),
+                );
+            }
+        }
+
+        let active_fb = self
+            .compare_feedback
+            .as_ref()
+            .filter(|(_, _, ts)| ts.elapsed().as_secs() < 4);
+        if let Some((msg, ok, _)) = active_fb {
+            let icon = if *ok {
+                if uni {
+                    "● "
+                } else {
+                    "* "
+                }
+            } else if uni {
+                "▲ "
+            } else {
+                "! "
+            };
+            let col = if *ok { colors.down } else { colors.warn };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("{icon}{msg}"),
+                    Style::default().fg(col).add_modifier(Modifier::BOLD),
+                )))
+                .centered(),
+                Rect::new(inner.x + 2, footer_y, inner.width.saturating_sub(4), 1),
+            );
+        } else {
+            let footer_txt = if inner.width >= 76 {
+                "←/→ Step B   ↑/↓ Row   S Swap   Y Copy MD   P Privacy   Esc Close"
+            } else {
+                "←/→ Step  ↑/↓ Row  S Swap  Y Copy  P Priv  Esc Close"
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    to_ascii(footer_txt),
+                    Style::default().fg(colors.muted),
+                )))
+                .centered(),
+                Rect::new(inner.x + 2, footer_y, inner.width.saturating_sub(4), 1),
             );
         }
     }
@@ -11780,4 +13302,150 @@ pub fn run_tui(
 
     res?;
     Ok(0)
+}
+
+#[cfg(test)]
+impl BlipTuiApp {
+    /// Construct an offline, zero-network-thread `BlipTuiApp` backed by `db_path`
+    /// for deterministic rendered-buffer and key-handling tests.
+    pub(crate) fn new_for_test(
+        db_path: PathBuf,
+        privacy: bool,
+        no_color: bool,
+        theme: &str,
+    ) -> rusqlite::Result<Self> {
+        let store = HistoryStore::open(&db_path)?;
+        let rows = store.fetch_all().unwrap_or_default();
+        let last_db_data_version = store.data_version();
+        let server = ServerSpec::cloudflare();
+        Ok(Self {
+            runner: SpeedTestRunner::new(),
+            store,
+            rows,
+            selected_idx: 0,
+            scroll_offset: 0,
+            size_idx: 1,
+            duration_override: None,
+            streams_override: None,
+            max_bytes_override: None,
+            download_only: false,
+            privacy,
+            no_color,
+            theme: normalize_theme_name(theme).to_string(),
+            trends_mode: TrendsMode::Health,
+            live_peek_mode: None,
+            last_live_run: None,
+            prefer_live_on_latest: false,
+            modal: ModalKind::None,
+            testing: false,
+            tick: 0,
+            test_rx: None,
+            update_rx: None,
+            update_info: None,
+            update_prompted: false,
+            update_scroll: 0,
+            update_show_details: false,
+            clipboard_msg: None,
+            test_started_at: None,
+            check_updates: false,
+            server: server.clone(),
+            custom_servers: Vec::new(),
+            pinned_servers: Vec::new(),
+            pending_saved_server_id: None,
+            servers_catalog: vec![server],
+            servers_rx: None,
+            server_filter: String::new(),
+            server_filtering: false,
+            server_trusted_only: false,
+            server_sort: ServerSort::Default,
+            server_sort_desc: false,
+            server_selected_idx: 0,
+            server_scroll: 0,
+            server_rtts: HashMap::new(),
+            server_rtt_rx: None,
+            server_rtt_cancel: None,
+            server_fastest_rx: None,
+            server_modal_msg: None,
+            server_form: ServerFormState::default(),
+            hist_sort: HistorySort::Id,
+            hist_desc: true,
+            hist_filter: String::new(),
+            hist_filtering: false,
+            hist_tab_base: None,
+            hist_tab_idx: 0,
+            export_format: ExportFormat::Csv,
+            export_scope: ExportScope::Visible,
+            export_scroll: 0,
+            export_md_raw: false,
+            export_result: None,
+            help_tab: 0,
+            help_scroll: 0,
+            help_query: String::new(),
+            help_searching: false,
+            spotlight_query: String::new(),
+            spotlight_scope: SpotlightScope::All,
+            spotlight_selected: 0,
+            spotlight_scroll: 0,
+            spotlight_preview_theme: None,
+            spotlight_feedback: None,
+            glyph_mode: "unicode",
+            text_weight: 0,
+            speed_unit: SpeedUnit::Mbps,
+            live_row: None,
+            last_db_data_version,
+            last_db_sync_check: Instant::now(),
+            pending_delete_id: None,
+            pending_note: None,
+            note_edit_run_id: None,
+            note_edit_buf: String::new(),
+            note_edit_cursor: 0,
+            note_edit_error: None,
+            note_edit_feedback: None,
+            note_edit_return_to_detail: false,
+            compare_baseline_id: None,
+            compare_a_id: None,
+            compare_b_id: None,
+            compare_return_to_detail: false,
+            compare_cursor: 0,
+            compare_scroll: 0,
+            compare_feedback: None,
+        })
+    }
+
+    pub(crate) fn press_key_for_test(&mut self, code: KeyCode) {
+        let _ = self.handle_key(code, KeyModifiers::NONE);
+    }
+
+    pub(crate) fn render_to_buffer_for_test(&mut self, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = Terminal::new(backend).expect("test terminal");
+        term.draw(|f| self.render(f)).expect("draw frame");
+        term.backend().buffer().clone()
+    }
+
+    pub(crate) fn compare_state_for_test(
+        &self,
+    ) -> (
+        bool,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        usize,
+        usize,
+        usize,
+    ) {
+        (
+            self.modal == ModalKind::Compare,
+            self.compare_baseline_id,
+            self.compare_a_id,
+            self.compare_b_id,
+            self.selected_idx,
+            self.compare_cursor,
+            self.compare_scroll,
+        )
+    }
+
+    pub(crate) fn set_no_color_for_test(&mut self, no_color: bool) {
+        self.no_color = no_color;
+    }
 }

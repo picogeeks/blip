@@ -17,6 +17,7 @@
   - `src/tls.rs` — Centralized `rustls` trust store (OS native CAs + `webpki-roots` fallback + `--ca-cert`/`BLIP_CA_CERT`/`SSL_CERT_FILE` PEM loader) and `ureq::AgentBuilder` helper
   - `src/bufferbloat.rs` — `blip Score`, suitability ratings, gateway diagnosis, and glossary
   - `src/export.rs` — CSV/JSON/Markdown export formatters, privacy masking, and atomic writes
+  - `src/compare.rs` — Side-by-side run comparison (`--compare [A] [B]` & TUI `[X]`), `prev`/`latest`/ID resolution, throughput/latency/bloat/score/App Readiness/environment diffs, and Pretty/JSON/Markdown formatters with Privacy Mode parity
   - `src/config.rs` — `~/.blip/config.json` (`BLIP_CONFIG`) loader, atomic `save_custom_servers` / `upsert_custom_server` / `remove_custom_server`, and `CLI > env > config > default` precedence
   - `src/history.rs` — Thread-safe SQLite `HistoryStore` with idempotent migrations (stores `pinned_servers` and UI prefs)
   - `src/serve.rs` — Built-in pure-Rust HTTP/1.1 keep-alive `--serve` server (default `127.0.0.1:5210`, `--lan`, `--port`, auto 4-char pairing code / `--token` / `--no-auth`, connection/size caps, `100 ms` TUI monitor, and headless `--cli`/`--json`)
@@ -24,7 +25,7 @@
   - `src/engine.rs` — `SpeedTestRunner`, Cloudflare/LibreSpeed/StaticHttp/Blip speed test pipeline, clean `download-only` mode, auto-stretch data-usage tracking, RFC 5389 UDP STUN + loaded packet loss, native Windows `IcmpSendEcho`, saturation guard, macOS/Linux/Windows interface & VPN detection
   - `src/update.rs` — GitHub Releases update checker, release notes/embedded `CHANGELOG.md` extraction, `~/.blip/update.json` cache, cross-platform install channel detection, clipboard/browser helpers
   - `src/doctor.rs` — `--doctor` runtime, terminal, TLS, DNS, endpoint, SQLite, config, and update cache diagnostics
-  - `src/cli.rs` — Headless `--cli` (`--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--download-only`), `--history`, `--export`, `--list-servers` (`--trusted-only`, `--all`, `--ping`), `--server-add`/`--server-remove`/`--server-pin`/`--server-unpin`, `--changelog`, `--explain`, and `--check-update` (`--copy`, `--open`) output
+  - `src/cli.rs` — Headless `--cli` (`--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--download-only`), `--history`, `--compare`, `--export`, `--list-servers` (`--trusted-only`, `--all`, `--ping`), `--server-add`/`--server-remove`/`--server-pin`/`--server-unpin`, `--changelog`, `--explain`, and `--check-update` (`--copy`, `--open`) output
   - `src/tui.rs` — `BlipTuiApp` (`ratatui` + `crossterm` dashboard, live-RTT `[G]` Server Picker + inline custom server editor, modals, and event loop)
   - `src/tests.rs` — Unit & offline mock-HTTP tests (`#[cfg(test)]`)
   - `registry/` — Curated verified server seed list (`sources.json`) and registry/signing documentation (`README.md`), published daily to GitHub Pages by `scripts/check_server_registry.py` + `.github/workflows/server-registry.yml`
@@ -36,7 +37,7 @@
   - Guard all shared UI/telemetry state in `SpeedTestRunner` with `Arc<Mutex<RunnerState>>` and cancellation with `Arc<AtomicBool>`.
   - Guard all SQLite operations in `HistoryStore` with `Arc<Mutex<Connection>>`.
 - **Supported Platforms:** All features must work across **macOS and Linux** (`x86_64` and `aarch64` / `arm64`) and **Windows** (`x86_64`).
-- **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--cli`, `--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--history`, `--export`, `--list-servers`, `--doctor`, `--check-update`, `--changelog`, `--explain`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, `--no-unicode`, and `--db` consistent where applicable).
+- **TUI & CLI Mode Awareness:** `blip` supports both an interactive TUI and non-TUI CLI modes (`--cli`, `--simple`, `--csv`, `--json`, `--format`, `--bufferbloat`, `--history`, `--compare`, `--export`, `--list-servers`, `--doctor`, `--check-update`, `--changelog`, `--explain`). When adding or modifying a TUI feature, evaluate whether a corresponding CLI option should also be added or updated (keeping `--json`, `--privacy`, `--no-color`, `--no-unicode`, and `--db` consistent where applicable).
 - **Doc & Surface Sync Checklists:**
   - **TUI / CLI / Preference / Engine Changes:** Update every affected surface in the same PR: `[?]` Help modal (`src/tui.rs`), `man/blip.1`, `README.md`, `docs/methodology.md` (body + Section 6 if engine math changed), `CHANGELOG.md`, and `AGENTS.md`.
   - **Releases & `picogeeks` Sync:** Use `scripts/bump_version.py <X.Y.Z>`, pass `scripts/verify_release.py` (enforced in CI), regenerate `docs/benchmarks/index.html` when CI benchmarks change, and follow the global `picogeeks-release` skill (including the mandatory `picogeeks` release note after the GitHub tag publishes).
@@ -167,8 +168,9 @@ All box borders use `BorderType::Rounded` (`╭─╮│╰─╯`) in Unicode m
   - `R`: Start speed test (ignored if already running)
   - `B`: Start bufferbloat soak test (`◆` icon + gateway diagnosis)
   - `S`: Cycle duration preset (`Quick (4s)` → `Standard (8s)` → `Extended (12s)`)
-  - `Enter`: Open run details modal (`Esc`/`Enter`/`Q`/`C` close; `N` note; `E` export)
+  - `Enter`: Open run details modal (`Esc`/`Enter`/`Q`/`C` close; `X` compare; `Space` pin baseline; `N` note; `E` export)
   - `N`: Add / edit note on selected run (`HISTORY` & Details; `←`/`→`/`Home`/`End`/`Del`, `Ctrl+Y` copy, `Ctrl+U` clear; keeps draft open if saving fails)
+  - `Space` / `X`: Check/highlight baseline run (`Space`; same row clears, second row opens `COMPARE #A vs #B` immediately; closing keeps first selection and parks cursor on second row unselected); `X` opens quick compare from `HISTORY` or Details (`←`/`→` step B, `↑`/`↓` highlight & scroll rows, `S` swap A↔B, `Y` copy MD, `P` privacy)
   - `↑` / `↓`: Browse history rows (`←` / `→` also step runs inside modal)
   - `o` / `O`: Cycle sort column / reverse sort direction in `HISTORY`
   - `f` / `F` / `/` / `Ctrl+F`: Filter `HISTORY` (free text, `#id`, `@field:value` with `Tab` autocomplete, `@type:bloat`/`normal`, `@note:<q>`/`@note:*`)

@@ -1,5 +1,6 @@
 mod bufferbloat;
 mod cli;
+mod compare;
 mod config;
 mod constants;
 mod doctor;
@@ -16,7 +17,7 @@ mod update;
 use clap::Parser;
 
 use crate::cli::{
-    render_man_page, resolve_cli_format, run_cli_changelog, run_cli_check_update,
+    render_man_page, resolve_cli_format, run_cli_changelog, run_cli_check_update, run_cli_compare,
     run_cli_edit_note, run_cli_explain, run_cli_export, run_cli_history,
     run_cli_history_export_stdout, run_cli_list_servers, run_cli_server_add, run_cli_server_pin,
     run_cli_server_remove, run_cli_test, run_install_desktop, run_uninstall_desktop, CliArgs,
@@ -171,6 +172,21 @@ fn main() {
             as_json,
             settings.no_color,
             &settings.theme,
+        );
+        std::process::exit(code);
+    }
+
+    if let Some(ref compare_specs) = args.compare {
+        let code = run_cli_compare(
+            compare_specs,
+            settings.privacy,
+            &settings.db,
+            as_json,
+            args.md,
+            settings.no_color,
+            &settings.theme,
+            args.server.as_deref(),
+            args.unit.as_deref(),
         );
         std::process::exit(code);
     }

@@ -95,9 +95,9 @@ blip --cli
 - **Servers, signed registry & self-hosted `--serve`.** 35+ global verified 10G/25G/Anycast mirrors from an Ed25519-signed daily-checked registry (`[G]` Server Picker with live RTT, `Link` capacity, pinning, and custom servers), geo-aware `--fastest`, clean `download-only` static HTTP support, and built-in `blip --serve` for private LAN, Tailscale/VPN, or VPS client-server testing.
 - **Spotlight universal search (`Ctrl+K` / `Ctrl+P` / `Ctrl+/`).** Floating command palette openable from the main TUI or modals to jump straight to any action, server, history run, Help entry, or setting — including live background preview across all 10 color themes and stay-open chaining for configuration tweaks.
 - **Themes & display options.** 10 built-in themes (`default`, `catppuccin`, `dracula`, `tokyo-night`, `nord`, `rose-pine`, `kanagawa`, `gruvbox`, `solarized-dark`, `solarized-light`) via `--theme`, `BLIP_THEME`, `config.json`, `[C]`, or Spotlight, plus `[Y]` glyph modes, `[W]` font weight, and `[M]` speed units (`Mbps` / `Auto`).
-- **Browsable, annotated & synced history.** Local SQLite storage with automatic multi-instance refresh (`PRAGMA data_version`), run notes (`[N]` / `--note` / `--edit-note` with `Ctrl+Y` copy), sorting (`[o]`/`[O]`), filtering (`[f]`/`[/]`/`Ctrl+F`, including `@note:`), run details (`Enter`), delete confirmation (`[D]`), CSV/JSON/rendered Markdown exports (`[E]`/`--export`), in-place tab-filtered `[?]` Help, and Privacy Mode (`[P]`/`--privacy`).
+- **Browsable, annotated & synced history.** Local SQLite storage with automatic multi-instance refresh (`PRAGMA data_version`), run notes (`[N]` / `--note` / `--edit-note` with `Ctrl+Y` copy), side-by-side run comparison (`[Space]`/`[X]` / `--compare`), sorting (`[o]`/`[O]`), filtering (`[f]`/`[/]`/`Ctrl+F`, including `@note:`), run details (`Enter`), delete confirmation (`[D]`), CSV/JSON/rendered Markdown exports (`[E]`/`--export`), in-place tab-filtered `[?]` Help, and Privacy Mode (`[P]`/`--privacy`).
 - **Connection awareness.** Reports ISP and ASN, location, dual-stack public IPv4/IPv6 and LAN IP, edge node, TLS version, physical interface, and active VPN (skipping external lookups offline on local/LAN/VPN `blip --serve` targets).
-- **Automation & diagnostics.** `--cli` and `--history` emit themed logs or `--simple` / `--csv` / `--json` / `--md` output, `--no-save` skips writing, `--doctor` diagnoses runtime/TLS/DNS/SQLite, and background update checks notify without auto-replacing.
+- **Automation & diagnostics.** `--cli`, `--history`, and `--compare` emit themed logs or `--simple` / `--csv` / `--json` / `--md` output, `--no-save` skips writing, `--doctor` diagnoses runtime/TLS/DNS/SQLite, and background update checks notify without auto-replacing.
 
 ---
 
@@ -266,8 +266,9 @@ Requires a terminal of at least **80×24** characters (smaller windows display a
 | `B` | Start bufferbloat soak test (`◆` icon + local router vs. ISP diagnosis) |
 | `S` | Cycle duration preset (`Quick (4s)` → `Standard (8s)` → `Extended (12s)`) |
 | `↑` / `↓` | Browse test history rows |
-| `Enter` | Open run details modal (`Esc`, `Enter`, `Q`, or `C` to close; `←`/`→` or `↑`/`↓` to step runs; `N` to edit note; `E` to export) |
+| `Enter` | Open run details modal (`Esc`, `Enter`, `Q`, or `C` to close; `←`/`→` or `↑`/`↓` to step runs; `X` to compare; `Space` to pin baseline; `N` to edit note; `E` to export) |
 | `N` | Add or edit a note on the selected run from `HISTORY` or Run Details (`←`/`→`/`Home`/`End`/`Del` cursor editing, `Ctrl+Y` copy, `Ctrl+U` clear; keeps draft open if saving fails) |
+| `Space` / `X` | Check/highlight a baseline run with `Space` (again on same row to clear; on another row to open `COMPARE #A vs #B` immediately; closing keeps the first selection and leaves the cursor on the second row unselected). `X` opens quick compare from `HISTORY` or Run Details (`←`/`→` step B, `↑`/`↓` highlight & scroll rows, `S` swap A↔B, `Y` copy Markdown, `P` privacy) |
 | `o` / `O` | Cycle sort column / reverse sort direction in `HISTORY` |
 | `f` / `/` / `Ctrl+F` | Filter `HISTORY` (free text, `#id` jump, `@field:value` with `Tab` autocomplete, `@type:bloat`/`normal`, `@note:<text>` / `@note:*`) |
 | `E` | Open two-step Export Preview modal (`CSV`, `JSON`, `Markdown` tabs; Markdown renders visually by default with `[R]` Raw toggle, save/copy) |
@@ -381,6 +382,8 @@ blip --history 0                    # Show every saved run
 blip --history 0 --privacy --json   # JSON with Privacy Mode enabled
 blip --edit-note 42 --note "Enabled SQM CAKE"   # Update a note on run #42 (--note "" clears)
 blip --history --md                 # Markdown table on stdout
+blip --compare                      # Side-by-side diff of prev vs latest run
+blip --compare 41 42 --md           # Markdown diff of runs #41 vs #42 (supports --json, --privacy)
 blip --export ~/runs.csv            # Atomic export (.csv, .json, or .md)
 blip --history --db /path/to.db     # Use a custom SQLite database
 ```
@@ -413,8 +416,9 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | `--json` | `false` | Output the CLI test result as JSON (implies `--cli`) |
 | `--format FMT` | `pretty` | Output format for CLI mode (`pretty`, `simple`, `json`, or `csv`) |
 | `--history [N]` | `20` | Print saved test history from SQLite to `stdout` (`0` for all runs) |
+| `--compare [A] [B]` | `prev latest` | Compare two saved runs side-by-side (accepts run IDs, `prev`, `latest`; supports `--json`, `--md`, `--privacy`, `--unit`, `--server`, `--db`) |
 | `--export PATH` | — | Export saved history atomically to `PATH` (`.csv`, `.json`, or `.md`; respects `--history`, `--server`, `--privacy`, `--db`) |
-| `--md` | `false` | Output history as a Markdown table (use with `--history` or `--export`) |
+| `--md` | `false` | Output `--history`, `--compare`, or `--export` as a Markdown table |
 | `--bufferbloat` | `false` | Run full bufferbloat soak test (`12s+`, `med/mean/p95/max` stats, gateway diagnosis) |
 | `--plan DOWN[/UP]` | — | Expected ISP plan speed in Mbps (e.g. `300` or `300/100`) for ≥75% bufferbloat saturation verification |
 | `--note TEXT` | — | Attach a short note/comment to this run (max 240 chars; alias `--comment`; stays visible in Privacy Mode; queues for first run in TUI) |
@@ -429,7 +433,7 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | `--no-save` | `false` | Do not save the CLI test result to SQLite history (CLI mode only) |
 | `--db PATH` | `~/.blip/history.db` | Custom path to the SQLite history database |
 | `--theme NAME` | `default` | Color theme (`default`, `catppuccin`, `dracula`, `tokyo-night`, `nord`, `rose-pine`, `kanagawa`, `gruvbox`, `solarized-dark`, `solarized-light`) |
-| `--unit mbps\|auto` | saved pref / `mbps` | Speed display unit for `--history` (overrides the saved TUI `[M]` preference) |
+| `--unit mbps\|auto` | saved pref / `mbps` | Speed display unit for `--history` and `--compare` (overrides the saved TUI `[M]` preference) |
 | `--no-color` / `--color` | auto | Force ANSI colors off or on |
 | `--no-unicode` / `--unicode` | auto | Force ASCII or Unicode boxes, bars, and glyphs |
 | `--server VALUE` | `cloudflare` | Test server name, hostname, ID, or HTTP(S) URL |
