@@ -49,6 +49,7 @@ fi
 if [ ${#TAPES[@]} -eq 0 ]; then
     TAPES=(
         demo-tui
+        demo-compare
         demo-spotlight
         demo-servers
         demo-serve

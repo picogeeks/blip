@@ -63,6 +63,10 @@ blip --cli
 
 ## Demo
 
+### Side-by-Side Run Comparison (`[Space]` / `[X]` / `--compare`)
+
+![blip side-by-side run comparison demo](assets/demo-compare.gif)
+
 ### Spotlight Universal Search (`Ctrl+K`)
 
 ![blip Spotlight universal search demo](assets/demo-spotlight.gif)

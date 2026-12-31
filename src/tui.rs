@@ -20,10 +20,9 @@ use ratatui::{Frame, Terminal};
 use crate::bufferbloat::{compute_blip_score, compute_suitability, Rating};
 use crate::cli::format_speed_range_compact;
 use crate::compare::{
-    build_comparison, format_env_value_tui, format_loss_delta, format_loss_val, format_ms_delta,
-    format_ms_delta_compact, format_ms_val, format_range_str, format_speed_delta,
-    format_speed_delta_compact, format_speed_val, format_streams_pair, format_time_span_delta,
-    render_compare_markdown, DeltaSentiment,
+    build_comparison, format_env_value_tui, format_loss_delta, format_loss_val,
+    format_ms_delta_fit, format_ms_val, format_range_str, format_speed_delta_fit, format_speed_val,
+    format_streams_pair, format_time_span_delta, render_compare_markdown, DeltaSentiment,
 };
 use crate::config::{remove_custom_server, upsert_custom_server, CustomServerEntry};
 use crate::constants::{
@@ -10361,21 +10360,18 @@ impl BlipTuiApp {
         };
 
         let unit = report.speed_unit;
-        let compact_delta = delta_w < 24;
+        // Reserve 2 cells for the `▲ ` / `▼ ` prefix in Unicode mode so a percentage
+        // is only shown when the entire `(+N%)` suffix fits cleanly without clipping.
+        let delta_budget = if uni {
+            delta_w.saturating_sub(2)
+        } else {
+            delta_w
+        };
         let fmt_spd_d = |m: &crate::compare::MetricDelta| -> String {
-            if compact_delta {
-                format_speed_delta_compact(m, unit)
-            } else {
-                format_speed_delta(m, unit)
-            }
+            format_speed_delta_fit(m, unit, delta_budget)
         };
-        let fmt_ms_d = |m: &crate::compare::MetricDelta| -> String {
-            if compact_delta {
-                format_ms_delta_compact(m)
-            } else {
-                format_ms_delta(m)
-            }
-        };
+        let fmt_ms_d =
+            |m: &crate::compare::MetricDelta| -> String { format_ms_delta_fit(m, delta_budget) };
         // Tested At row right inside the table, above THROUGHPUT
         push_metric(
             &mut lines,
@@ -10570,9 +10566,17 @@ impl BlipTuiApp {
         if d.score_baseline.is_some() || d.score_target.is_some() {
             let sa = d.score_baseline.as_deref().unwrap_or("—");
             let sb = d.score_target.as_deref().unwrap_or("—");
+            let fit_score_delta = |tag: &str| {
+                let full = to_ascii(&format!("{sa} → {sb} ({tag})"));
+                if Span::raw(full.as_str()).width() <= delta_w {
+                    full
+                } else {
+                    to_ascii(&format!("{sa} → {sb}"))
+                }
+            };
             let score_delta = match d.score_sentiment {
-                DeltaSentiment::Better => to_ascii(&format!("{sa} → {sb} (better)")),
-                DeltaSentiment::Worse => to_ascii(&format!("{sa} → {sb} (worse)")),
+                DeltaSentiment::Better => fit_score_delta("better"),
+                DeltaSentiment::Worse => fit_score_delta("worse"),
                 DeltaSentiment::Same => "same".to_string(),
                 DeltaSentiment::Unknown => to_ascii("—"),
             };

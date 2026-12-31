@@ -7620,7 +7620,38 @@ fn test_compare_modal_rendered_matrix_and_interactions() {
         "regressed target grade A in A+ -> A must be amber, not green"
     );
 
-    // --- 7. Narrow 80x24 terminal: Down/Home/End scrolling + no_color highlight ---
+    // --- 7. Narrow 80x24 terminal: never clip a percentage (e.g. +190.9% -> drop % instead of `(+19…`) ---
+    // Compare #3 (10 ms) vs #1 (30 ms): +20.0 ms (+200.0%) at 80 cols must drop `%` cleanly!
+    app.press_key_for_test(KeyCode::Esc); // close #3 vs #4
+    app.press_key_for_test(KeyCode::Esc); // clear baseline
+                                          // Move to idx 1 (#3), Space to select, move to idx 3 (#1), Space to open #3 vs #1
+    while app.compare_state_for_test().4 < 1 {
+        app.press_key_for_test(KeyCode::Down);
+    }
+    app.press_key_for_test(KeyCode::Char(' '));
+    app.press_key_for_test(KeyCode::Down);
+    app.press_key_for_test(KeyCode::Down);
+    app.press_key_for_test(KeyCode::Char(' '));
+    let buf_80_color = app.render_to_buffer_for_test(80, 24);
+    let y_ping_80 = find_row_y(&buf_80_color, "Idle Ping").expect("Idle Ping at 80x24");
+    let ping_80_line = row_text(&buf_80_color, y_ping_80);
+    assert!(
+        ping_80_line.contains("▲ +20.0 ms"),
+        "expected clean unclipped delta without partial %, got: {ping_80_line}"
+    );
+    assert!(
+        !ping_80_line.contains("(+20…") && !ping_80_line.contains("(+2…"),
+        "must never clip a percentage mid-number at 80 cols: {ping_80_line}"
+    );
+    // Download Range at 80x24 must also fit without clipping `Mbps` to `Mb…`
+    let y_dr_80 = find_row_y(&buf_80_color, "Download Range").expect("Download Range at 80x24");
+    let dr_80_line = row_text(&buf_80_color, y_dr_80);
+    assert!(
+        dr_80_line.contains("90–110 Mbps") && !dr_80_line.contains("Mb…"),
+        "expected clean range without Mb… clip, got: {dr_80_line}"
+    );
+
+    // Narrow 80x24 terminal: Down/Home/End scrolling + no_color highlight
     app.set_no_color_for_test(true);
     app.press_key_for_test(KeyCode::Down);
     app.press_key_for_test(KeyCode::Down);
