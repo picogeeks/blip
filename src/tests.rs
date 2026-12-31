@@ -6344,6 +6344,399 @@ fn wrap_text_lines_wraps_and_ellipsizes_by_terminal_cells() {
 }
 
 #[test]
+fn test_compare_resolution_deltas_privacy_and_formats() {
+    use crate::cli::{run_cli_compare, CliArgs};
+    use crate::compare::{
+        build_comparison, render_compare_json, render_compare_markdown, render_compare_pretty,
+        resolve_compare_pair, DeltaSentiment,
+    };
+    use crate::constants::SpeedUnit;
+    use crate::history::{DelayMetrics, HistoryStore};
+    use clap::Parser;
+
+    // 1. CLI argument parsing variants
+    let c0 = CliArgs::try_parse_from(["blip", "--compare"]).unwrap();
+    assert_eq!(c0.compare, Some(vec![]));
+    let c1 = CliArgs::try_parse_from(["blip", "--compare", "42"]).unwrap();
+    assert_eq!(c1.compare, Some(vec!["42".to_string()]));
+    let c2 = CliArgs::try_parse_from(["blip", "--compare", "prev", "latest", "--md"]).unwrap();
+    assert_eq!(
+        c2.compare,
+        Some(vec!["prev".to_string(), "latest".to_string()])
+    );
+    assert!(c2.md);
+
+    // 2. Build temp SQLite history with two contrasting runs
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("compare.db");
+    let store = HistoryStore::open(&db_path).unwrap();
+
+    store
+        .save_with_metrics(
+            24.0,
+            120.0,
+            40.0,
+            "Acme Fiber (AS64500)",
+            "Austin, US",
+            "198.51.100.10",
+            "Wi-Fi (en0)",
+            "wg0",
+            120.0,
+            40.0,
+            "DFW (Dallas, US)",
+            "cloudflare",
+            &DelayMetrics {
+                jitter_ms: Some(6.0),
+                packet_loss_pct: Some(1.0),
+                down_latency_ms: Some(144.0),
+                up_latency_ms: Some(104.0),
+                down_lat_p95_ms: Some(180.0),
+                up_lat_p95_ms: Some(130.0),
+                diagnosis: Some("Likely local (Wi-Fi/router)".to_string()),
+                note: Some("desk Wi-Fi before CAKE".to_string()),
+                down_min_mbps: Some(105.0),
+                down_max_mbps: Some(135.0),
+                up_min_mbps: Some(34.0),
+                up_max_mbps: Some(44.0),
+                download_stream_count: Some(4),
+                upload_stream_count: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    store
+        .save_with_metrics(
+            12.0,
+            480.0,
+            96.0,
+            "Acme Fiber (AS64500)",
+            "Austin, US",
+            "198.51.100.20",
+            "Ethernet (en7)",
+            "",
+            480.0,
+            96.0,
+            "IAH (Houston, US)",
+            "hetzner-nbg1",
+            &DelayMetrics {
+                jitter_ms: Some(1.2),
+                packet_loss_pct: Some(0.0),
+                down_latency_ms: Some(14.0),
+                up_latency_ms: Some(15.0),
+                down_lat_p95_ms: Some(18.0),
+                up_lat_p95_ms: Some(19.0),
+                diagnosis: Some("Clean".to_string()),
+                note: Some("Ethernet + CAKE 480/95".to_string()),
+                down_min_mbps: Some(465.0),
+                down_max_mbps: Some(492.0),
+                up_min_mbps: Some(92.0),
+                up_max_mbps: Some(99.0),
+                download_stream_count: Some(8),
+                upload_stream_count: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let rows = store.fetch_all().unwrap();
+    let id_b = rows[0].id;
+    let id_a = rows[1].id;
+    let refs: Vec<_> = rows.iter().collect();
+
+    // 3. Pair resolution: empty -> prev vs latest, single -> A vs latest, explicit -> A vs B
+    let (ra, rb) = resolve_compare_pair(&refs, &[]).unwrap();
+    assert_eq!((ra.id, rb.id), (id_a, id_b));
+
+    let (ra1, rb1) = resolve_compare_pair(&refs, &[format!("#{id_a}")]).unwrap();
+    assert_eq!((ra1.id, rb1.id), (id_a, id_b));
+
+    let (ra2, rb2) =
+        resolve_compare_pair(&refs, &["latest".to_string(), "prev".to_string()]).unwrap();
+    assert_eq!((ra2.id, rb2.id), (id_b, id_a));
+
+    assert!(resolve_compare_pair(&refs, &[id_b.to_string(), id_b.to_string()]).is_err());
+    assert!(resolve_compare_pair(&refs, &["99999".to_string()]).is_err());
+    assert!(resolve_compare_pair(&refs[..1], &[]).is_err());
+
+    // 4. Deltas, sentiments, App Readiness & environment diff
+    let report = build_comparison(ra, rb, false, SpeedUnit::Mbps);
+    assert_eq!(report.deltas.download_mbps.delta, Some(360.0));
+    assert_eq!(report.deltas.download_mbps.pct, Some(300.0));
+    assert_eq!(
+        report.deltas.download_mbps.sentiment,
+        DeltaSentiment::Better
+    );
+    assert_eq!(report.deltas.ping_ms.delta, Some(-12.0));
+    assert_eq!(report.deltas.ping_ms.sentiment, DeltaSentiment::Better);
+    assert_eq!(report.deltas.score_baseline.as_deref(), Some("C"));
+    assert_eq!(report.deltas.score_target.as_deref(), Some("A+"));
+    assert_eq!(report.deltas.score_sentiment, DeltaSentiment::Better);
+    assert!(report.suitability.iter().any(|s| s.changed));
+    assert!(report.env_diffs.iter().any(|e| e.field == "Interface"));
+    assert!(report.env_diffs.iter().any(|e| e.field == "Server"));
+
+    let md = render_compare_markdown(&report);
+    assert!(md.contains("desk Wi-Fi before CAKE"));
+    assert!(md.contains("Ethernet + CAKE 480/95"));
+    assert!(md.contains("+360.00 Mbps (+300.0%)"));
+    assert!(md.contains("C -> A+ (improved)"));
+
+    let pretty = render_compare_pretty(&report, true, "default");
+    assert!(pretty.contains("COMPARE"));
+    assert!(pretty.contains("Environment Changes"));
+
+    // 5. Privacy Mode keeps the same changed environment fields present as non-privacy mode,
+    //    redacting ISP, IP, Edge, VPN, and Server values across JSON/MD/Pretty/TUI while
+    //    keeping notes and interface media type (Wi-Fi -> Ethernet) visible.
+    let priv_report = build_comparison(ra, rb, true, SpeedUnit::Mbps);
+    assert_eq!(priv_report.env_diffs.len(), report.env_diffs.len());
+    assert!(priv_report.env_diffs.iter().any(|e| e.field == "Interface"));
+    assert!(priv_report.env_diffs.iter().any(|e| e.field == "VPN"));
+
+    let priv_json = render_compare_json(&priv_report);
+    let parsed: serde_json::Value = serde_json::from_str(&priv_json).unwrap();
+    assert_eq!(parsed["privacy_mode"], true);
+    assert!(parsed["baseline"]["ip"].is_null());
+    assert!(parsed["baseline"]["isp"].is_null());
+    assert!(parsed["baseline"]["edge"].is_null());
+    assert!(parsed["baseline"]["vpn"].is_null());
+    assert!(parsed["baseline"]["server"].is_null());
+    assert_eq!(parsed["baseline"]["iface"], "Wi-Fi");
+    assert_eq!(parsed["target"]["iface"], "Ethernet");
+    assert_eq!(parsed["baseline"]["note"], "desk Wi-Fi before CAKE");
+    let env_json = parsed["environment_diff"].as_array().unwrap();
+    assert_eq!(env_json.len(), report.env_diffs.len());
+    let iface_entry = env_json.iter().find(|e| e["field"] == "Interface").unwrap();
+    assert_eq!(iface_entry["baseline"], "Wi-Fi");
+    assert_eq!(iface_entry["target"], "Ethernet");
+    let vpn_entry = env_json.iter().find(|e| e["field"] == "VPN").unwrap();
+    assert!(vpn_entry["baseline"].is_null());
+    assert!(vpn_entry["target"].is_null());
+
+    let priv_md = render_compare_markdown(&priv_report);
+    let priv_pretty = render_compare_pretty(&priv_report, true, "default");
+    for secret in [
+        "198.51.100.10",
+        "198.51.100.20",
+        "Acme Fiber",
+        "wg0",
+        "DFW",
+        "hetzner-nbg1",
+    ] {
+        assert!(!priv_json.contains(secret), "JSON leaked {secret}");
+        assert!(!priv_md.contains(secret), "Markdown leaked {secret}");
+        assert!(
+            !priv_pretty.contains(secret),
+            "Pretty output leaked {secret}"
+        );
+    }
+    assert!(priv_md.contains("`******`"));
+    assert!(priv_md.contains("Wi-Fi (`******`)"));
+    assert!(priv_md.contains("desk Wi-Fi before CAKE"));
+    assert!(priv_md.contains("Ethernet + CAKE 480/95"));
+
+    // 6. CLI runner exit codes
+    assert_eq!(
+        run_cli_compare(
+            &[],
+            false,
+            &db_path,
+            true,
+            false,
+            true,
+            "default",
+            None,
+            None
+        ),
+        0
+    );
+    assert_eq!(
+        run_cli_compare(
+            &[],
+            true,
+            &db_path,
+            false,
+            true,
+            true,
+            "default",
+            None,
+            None
+        ),
+        0
+    );
+    assert_eq!(
+        run_cli_compare(
+            &["99999".to_string()],
+            false,
+            &db_path,
+            true,
+            false,
+            true,
+            "default",
+            None,
+            None
+        ),
+        1
+    );
+}
+
+#[test]
+fn test_tui_compare_pair_and_step_helpers() {
+    use crate::tui::{
+        apply_compare_space, compute_compare_viewport, resolve_tui_compare_ids,
+        step_compare_target, CompareSpaceAction,
+    };
+
+    // 0. Compare modal row cursor + viewport auto-scroll helper:
+    //    Lines: 0=hdr, 1=rule, 2=TestedAt, 3=spacer, 4=THROUGHPUT, 5=Down, 6=Up,
+    //           7=spacer, 8=LATENCY, 9=Ping, 10=rule, 11=CHANGES, 12=Edge
+    let sel_lines = [(2, false), (5, true), (6, false), (9, true), (12, true)];
+    // Body height 6 => max_scroll = 7
+    assert_eq!(compute_compare_viewport(0, 0, &sel_lines, 13, 6), (0, 0));
+    // Moving down to cursor 2 (line 6) scrolls just enough to reveal line 6
+    assert_eq!(compute_compare_viewport(2, 0, &sel_lines, 13, 6), (2, 1));
+    // Moving down to cursor 3 (line 9) scrolls to 4
+    assert_eq!(compute_compare_viewport(3, 1, &sel_lines, 13, 6), (3, 4));
+    // Moving down to last row (cursor 4, line 12) or clamping End (usize::MAX) hits max_scroll=7
+    assert_eq!(
+        compute_compare_viewport(usize::MAX, 4, &sel_lines, 13, 6),
+        (4, 7)
+    );
+    // Moving up to cursor 1 (line 5, has_header_above=true) pulls scroll to 4 so THROUGHPUT shows
+    assert_eq!(compute_compare_viewport(1, 7, &sel_lines, 13, 6), (1, 4));
+    // Moving back up to cursor 0 returns scroll to 0 (header visible)
+    assert_eq!(compute_compare_viewport(0, 4, &sel_lines, 13, 6), (0, 0));
+
+    // 1. Two-tap [Space] selection flow:
+    //    - First Space selects baseline A
+    //    - Space on same row clears selection
+    //    - Space on another row opens compare(A, B) while keeping baseline A selected
+    let mut base: Option<i64> = None;
+    assert_eq!(
+        apply_compare_space(&mut base, 41),
+        CompareSpaceAction::Selected(41)
+    );
+    assert_eq!(base, Some(41));
+    assert_eq!(
+        apply_compare_space(&mut base, 41),
+        CompareSpaceAction::Cleared(41)
+    );
+    assert_eq!(base, None);
+    assert_eq!(
+        apply_compare_space(&mut base, 41),
+        CompareSpaceAction::Selected(41)
+    );
+    assert_eq!(
+        apply_compare_space(&mut base, 42),
+        CompareSpaceAction::OpenCompare(41, 42)
+    );
+    assert_eq!(base, Some(41));
+
+    // Newest-first visible IDs: [42, 41, 40]
+    let vis = [42, 41, 40];
+
+    // Unpinned at latest (#42): defaults to previous (#41) vs selected (#42)
+    assert_eq!(resolve_tui_compare_ids(&vis, 0, None), Some((41, 42)));
+    // Unpinned at oldest (#40): pairs (#40, #41)
+    assert_eq!(resolve_tui_compare_ids(&vis, 2, None), Some((40, 41)));
+    // Pinned baseline #40 while viewing #42: compares #40 vs #42
+    assert_eq!(resolve_tui_compare_ids(&vis, 0, Some(40)), Some((40, 42)));
+    // Pinned baseline equals selected (#42): falls back to adjacent run
+    assert_eq!(resolve_tui_compare_ids(&vis, 0, Some(42)), Some((41, 42)));
+    // Fewer than 2 runs -> None
+    assert_eq!(resolve_tui_compare_ids(&[42], 0, None), None);
+
+    // Stepping Target B cycles through visible IDs while skipping Baseline A (#40)
+    assert_eq!(step_compare_target(&vis, 40, 42, true), Some(41));
+    assert_eq!(step_compare_target(&vis, 40, 41, true), Some(42));
+    assert_eq!(step_compare_target(&vis, 40, 42, false), Some(41));
+    assert_eq!(step_compare_target(&[40], 40, 40, true), None);
+
+    // Calculation consistency edge cases:
+    // - Rounding consistency (displayed B - displayed A == displayed Delta)
+    // - Non-zero 0.2 ms bloat difference is never marked Same while printing +0.2 ms
+    // - Empty stored bufferbloat_grade falls back to computed score instead of rank F
+    // - Time span formatting
+    use crate::compare::{
+        build_comparison, format_ms_delta, format_time_span_delta, DeltaSentiment,
+    };
+    use crate::constants::SpeedUnit;
+    use crate::history::HistoryRow;
+    let make_row =
+        |id: i64, tested_at: &str, ping: f64, down_lat: f64, grade: Option<&str>| HistoryRow {
+            id,
+            tested_at: tested_at.to_string(),
+            ping_ms: ping,
+            download_mbps: 100.0,
+            upload_mbps: 50.0,
+            isp: String::new(),
+            location: String::new(),
+            ip: String::new(),
+            ip_v6: String::new(),
+            iface: String::new(),
+            vpn: String::new(),
+            down_mb: 50.0,
+            up_mb: 25.0,
+            edge: String::new(),
+            server: "cloudflare".to_string(),
+            jitter_ms: Some(1.0),
+            packet_loss_pct: Some(0.0),
+            ping_min_ms: None,
+            ping_max_ms: None,
+            loss_source: None,
+            down_latency_ms: Some(down_lat),
+            up_latency_ms: Some(down_lat),
+            bufferbloat_grade: grade.map(ToString::to_string),
+            down_lat_mean_ms: None,
+            down_lat_p95_ms: None,
+            down_lat_max_ms: None,
+            down_lat_jitter_ms: None,
+            up_lat_mean_ms: None,
+            up_lat_p95_ms: None,
+            up_lat_max_ms: None,
+            up_lat_jitter_ms: None,
+            gw_idle_ms: None,
+            gw_down_ms: None,
+            gw_up_ms: None,
+            diagnosis: None,
+            note: String::new(),
+            down_min_mbps: None,
+            down_max_mbps: None,
+            up_min_mbps: None,
+            up_max_mbps: None,
+            download_stream_count: None,
+            upload_stream_count: None,
+        };
+    let r1 = make_row(1, "2026-12-30 14:00", 14.14, 16.0, Some(""));
+    let r2 = make_row(2, "2026-12-30 16:15", 14.26, 16.4, None);
+    let cmp = build_comparison(&r1, &r2, false, SpeedUnit::Mbps);
+    // Displayed ping is 14.1 vs 14.3 -> delta MUST be +0.2 (not +0.1 from raw 0.12)
+    assert_eq!(cmp.deltas.ping_ms.baseline, Some(14.1));
+    assert_eq!(cmp.deltas.ping_ms.target, Some(14.3));
+    assert_eq!(cmp.deltas.ping_ms.delta, Some(0.2));
+    assert_eq!(cmp.deltas.ping_ms.sentiment, DeltaSentiment::Worse);
+    // 0.4 ms loaded latency increase is Worse (matches displayed +0.4 ms)
+    assert_eq!(
+        cmp.deltas.down_loaded_med_ms.sentiment,
+        DeltaSentiment::Worse
+    );
+    assert!(format_ms_delta(&cmp.deltas.down_loaded_med_ms).starts_with("+0.4 ms"));
+    // Empty bufferbloat_grade fell back to computed A+ (not F)
+    assert_eq!(cmp.deltas.score_baseline.as_deref(), Some("A+"));
+    assert_eq!(cmp.deltas.score_target.as_deref(), Some("A+"));
+    assert_eq!(cmp.deltas.score_sentiment, DeltaSentiment::Same);
+    assert_eq!(
+        format_time_span_delta("2026-12-30 14:00", "2026-12-30 16:15"),
+        "+2h 15m"
+    );
+    assert_eq!(
+        format_time_span_delta("2026-12-30 16:15", "2026-12-30 14:00"),
+        "-2h 15m"
+    );
+}
+
+#[test]
 fn test_release_notes_highlights_and_markdown_cleanup() {
     use crate::update::{
         extract_highlights_section, format_notes_plain_line, has_details_beyond_highlights,
@@ -6768,4 +7161,474 @@ fn test_spotlight_triggers_scopes_and_fuzzy_ranking() {
     assert!(!SpotlightAction::OpenRunDetail(168).keeps_spotlight_open());
     assert!(!SpotlightAction::OpenExport(None).keeps_spotlight_open());
     assert!(!SpotlightAction::Quit.keeps_spotlight_open());
+}
+
+#[test]
+fn test_compare_modal_rendered_matrix_and_interactions() {
+    use crate::history::{DelayMetrics, HistoryStore};
+    use crate::theme::TuiColors;
+    use crate::tui::BlipTuiApp;
+    use crossterm::event::KeyCode;
+    use ratatui::buffer::Buffer;
+    use ratatui::style::{Color, Modifier};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("compare_tui.db");
+    let store = HistoryStore::open(&db).unwrap();
+
+    // Helper: extract full text of row `y` from a ratatui Buffer.
+    let row_text = |buf: &Buffer, y: u16| -> String {
+        let mut s = String::new();
+        for x in 0..buf.area.width {
+            s.push_str(buf[(x, y)].symbol());
+        }
+        s
+    };
+    let find_row_y = |buf: &Buffer, needle: &str| -> Option<u16> {
+        (0..buf.area.height).find(|&y| row_text(buf, y).contains(needle))
+    };
+    let find_cell_x = |buf: &Buffer, y: u16, needle: &str| -> Option<u16> {
+        let line = row_text(buf, y);
+        let byte_idx = line.find(needle)?;
+        // Convert byte offset to cell column by scanning rendered cells
+        let mut acc = 0usize;
+        for x in 0..buf.area.width {
+            if acc == byte_idx {
+                return Some(x);
+            }
+            acc += buf[(x, y)].symbol().len();
+        }
+        None
+    };
+
+    // Seed 4 runs in SQLite (stored in order id=1, 2, 3, 4; TUI shows newest-first [4, 3, 2, 1]):
+    // Run #1: Baseline — slow Down (100), faster Up (90), higher Ping (30), lower Jitter (1.5),
+    //         2.0% loss, severe bloat -> grade F, Wi-Fi (en0), VPN wg0, IP 198.51.100.10, BOM edge
+    store
+        .save_with_metrics(
+            30.0,
+            100.0,
+            90.0,
+            "AlphaISP (AS64501)",
+            "Mumbai, IN",
+            "198.51.100.10",
+            "Wi-Fi (en0)",
+            "wg0",
+            50.0,
+            25.0,
+            "BOM",
+            "cloudflare",
+            &DelayMetrics {
+                jitter_ms: Some(1.5),
+                packet_loss_pct: Some(2.0),
+                down_latency_ms: Some(450.0),
+                up_latency_ms: Some(480.0),
+                bufferbloat_grade: Some("F".to_string()),
+                down_lat_p95_ms: Some(500.0),
+                up_lat_p95_ms: Some(520.0),
+                diagnosis: Some("Severe router bufferbloat".to_string()),
+                note: Some("before SQM".to_string()),
+                down_min_mbps: Some(90.0),
+                down_max_mbps: Some(110.0),
+                up_min_mbps: Some(85.0),
+                up_max_mbps: Some(95.0),
+                download_stream_count: Some(4),
+                upload_stream_count: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Run #2: Middle — grade C (improves F -> C vs #1), faster Down (250), slower Up (60),
+    //         better Ping (15), worse Jitter (4.0), 0.0% loss (better),
+    //         Ethernet (en1), no VPN, IP 203.0.113.20, SIN edge
+    store
+        .save_with_metrics(
+            15.0,
+            250.0,
+            60.0,
+            "BetaFiber (AS64502)",
+            "Singapore, SG",
+            "203.0.113.20",
+            "Ethernet (en1)",
+            "",
+            120.0,
+            40.0,
+            "SIN",
+            "cloudflare",
+            &DelayMetrics {
+                jitter_ms: Some(4.0),
+                packet_loss_pct: Some(0.0),
+                down_latency_ms: Some(95.0), // bloat 80ms -> C
+                up_latency_ms: Some(95.0),
+                bufferbloat_grade: Some("C".to_string()),
+                down_lat_p95_ms: Some(110.0),
+                up_lat_p95_ms: Some(115.0),
+                diagnosis: Some("Moderate queue bloat".to_string()),
+                note: Some("after CAKE".to_string()),
+                down_min_mbps: Some(240.0),
+                down_max_mbps: Some(260.0),
+                up_min_mbps: Some(55.0),
+                up_max_mbps: Some(65.0),
+                download_stream_count: Some(8),
+                upload_stream_count: Some(6),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Run #3: Clean run — grade A+ (vs #4 grade A later)
+    store
+        .save_with_metrics(
+            10.0,
+            500.0,
+            200.0,
+            "BetaFiber (AS64502)",
+            "Singapore, SG",
+            "203.0.113.20",
+            "Ethernet (en1)",
+            "",
+            200.0,
+            100.0,
+            "SIN",
+            "cloudflare",
+            &DelayMetrics {
+                jitter_ms: Some(1.5),
+                packet_loss_pct: Some(0.0),
+                down_latency_ms: Some(12.0), // bloat 2ms -> A+
+                up_latency_ms: Some(13.0),
+                bufferbloat_grade: Some("A+".to_string()),
+                down_lat_p95_ms: Some(15.0),
+                up_lat_p95_ms: Some(16.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Run #4: Grade A + download-only (upload=0, up_mb=0, up_latency=None) to test A+ -> A regression & Unknown upload
+    store
+        .save_with_metrics(
+            10.0,
+            500.0, // tie on download vs #3!
+            0.0,
+            "BetaFiber (AS64502)",
+            "Singapore, SG",
+            "203.0.113.20",
+            "Ethernet (en1)",
+            "",
+            200.0,
+            0.0,
+            "SIN",
+            "cloudflare",
+            &DelayMetrics {
+                jitter_ms: Some(1.5),       // tie vs #3!
+                packet_loss_pct: Some(0.0), // tie vs #3!
+                down_latency_ms: Some(20.0),
+                up_latency_ms: None,
+                bufferbloat_grade: Some("A".to_string()),
+                down_lat_p95_ms: Some(25.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (id1, id2, id3, id4) = (1_i64, 2_i64, 3_i64, 4_i64);
+
+    let colors = TuiColors::from_theme("default", false);
+    let mut app = BlipTuiApp::new_for_test(db.clone(), false, false, "default").unwrap();
+    // Visible rows newest-first: idx 0 = #4, idx 1 = #3, idx 2 = #2, idx 3 = #1
+
+    // --- 1. Two-tap [Space] selection & HISTORY visual feedback ---
+    // Move to #1 (idx 3) and press Space -> selects #1 without opening modal
+    app.press_key_for_test(KeyCode::Down);
+    app.press_key_for_test(KeyCode::Down);
+    app.press_key_for_test(KeyCode::Down);
+    app.press_key_for_test(KeyCode::Char(' '));
+    let (open, base, _, _, sel_idx, _, _) = app.compare_state_for_test();
+    assert!(!open);
+    assert_eq!(base, Some(id1));
+    assert_eq!(sel_idx, 3);
+
+    // Space again on same row cancels selection
+    app.press_key_for_test(KeyCode::Char(' '));
+    assert_eq!(app.compare_state_for_test().1, None);
+
+    // Select #1 again, move up to #2 (idx 2) and press Space -> opens COMPARE #1 vs #2 immediately!
+    app.press_key_for_test(KeyCode::Char(' '));
+    app.press_key_for_test(KeyCode::Up);
+    let hist_buf = app.render_to_buffer_for_test(110, 32);
+    // Verify #1 row shows checkmark ✓ with dark-teal checked background (Indexed(23))
+    let y_checked = find_row_y(&hist_buf, "✓").expect("checked row checkmark");
+    let x_chk = find_cell_x(&hist_buf, y_checked, "✓").unwrap();
+    assert_eq!(hist_buf[(x_chk, y_checked)].fg, colors.down);
+    assert_eq!(hist_buf[(x_chk, y_checked)].bg, Color::Indexed(23));
+
+    // Second Space opens Compare #1 vs #2
+    app.press_key_for_test(KeyCode::Char(' '));
+    let (open, base, a_id, b_id, _, cur, scr) = app.compare_state_for_test();
+    assert!(open);
+    assert_eq!(base, Some(id1));
+    assert_eq!((a_id, b_id), (Some(id1), Some(id2)));
+    assert_eq!((cur, scr), (0, 0));
+
+    // --- 2. Scenario A: Full rendered buffer check for #1 (F) vs #2 (C) at 104x34 ---
+    // #2 wins: Download, Ping, Loss, Down Loaded, Down p95, Up Loaded, Up p95, Down Bloat, Up Bloat, blip Score (10)
+    // #1 wins: Upload (90 > 60), Jitter (1.5 < 4.0) (2)
+    let buf = app.render_to_buffer_for_test(104, 34);
+    let top_y = find_row_y(&buf, &format!("COMPARE #{id1} vs #{id2}")).expect("modal title");
+    let top_line = row_text(&buf, top_y);
+    assert!(
+        top_line.contains("B wins 10–2"),
+        "expected exact 10-2 scoreboard, got: {top_line}"
+    );
+    // Verify winner badge uses colors.down
+    let badge_x = find_cell_x(&buf, top_y, "B wins 10–2").unwrap();
+    assert_eq!(buf[(badge_x, top_y)].fg, colors.down);
+
+    // Verify row 0 (Tested At) is visually selected with left gutter ▸ and select_bg!
+    let y_tested = find_row_y(&buf, "Tested At").expect("Tested At row");
+    let x_gutter = find_cell_x(&buf, y_tested, "▸").expect("cursor gutter ▸ on Tested At");
+    assert_eq!(buf[(x_gutter, y_tested)].fg, colors.accent);
+    let x_lbl = find_cell_x(&buf, y_tested, "Tested At").unwrap();
+    assert_eq!(buf[(x_lbl, y_tested)].bg, colors.select_bg);
+    assert_eq!(buf[(x_lbl, y_tested)].fg, colors.select_fg);
+
+    // Download (Better: 100 -> 250, +150 Mbps, ▲ green): Target has ● green bold, Baseline muted, Delta green bold ▲
+    let y_down = find_row_y(&buf, "Download").expect("Download row");
+    let down_line = row_text(&buf, y_down);
+    assert!(down_line.contains("● 250.00 Mbps"), "down: {down_line}");
+    assert!(
+        down_line.contains("▲ +150.00 Mbps (+150.0%)"),
+        "down delta: {down_line}"
+    );
+    let x_da = find_cell_x(&buf, y_down, "100.00 Mbps").unwrap();
+    let x_db = find_cell_x(&buf, y_down, "● 250.00 Mbps").unwrap();
+    let x_dd = find_cell_x(&buf, y_down, "▲ +150.00").unwrap();
+    assert_eq!(buf[(x_da, y_down)].fg, colors.muted);
+    assert_eq!(buf[(x_db, y_down)].fg, colors.down);
+    assert!(buf[(x_db, y_down)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(x_dd, y_down)].fg, colors.down);
+    assert!(buf[(x_dd, y_down)].modifier.contains(Modifier::BOLD));
+
+    // Upload (Worse: 90 -> 60, -30 Mbps, ▼ amber): Baseline has ● green bold, Target amber, Delta amber bold ▼
+    let y_up = find_row_y(&buf, "Upload").expect("Upload row");
+    let up_line = row_text(&buf, y_up);
+    assert!(up_line.contains("● 90.00 Mbps"), "up: {up_line}");
+    assert!(
+        up_line.contains("▼ -30.00 Mbps (-33.3%)"),
+        "up delta: {up_line}"
+    );
+    let x_ua = find_cell_x(&buf, y_up, "● 90.00 Mbps").unwrap();
+    let x_ub = find_cell_x(&buf, y_up, "60.00 Mbps").unwrap();
+    let x_ud = find_cell_x(&buf, y_up, "▼ -30.00").unwrap();
+    assert_eq!(buf[(x_ua, y_up)].fg, colors.down);
+    assert!(buf[(x_ua, y_up)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(x_ub, y_up)].fg, colors.warn);
+    assert_eq!(buf[(x_ud, y_up)].fg, colors.warn);
+
+    // Idle Ping (Better: 30.0 -> 15.0, -15.0 ms, ▼ green): Lower is better!
+    let y_ping = find_row_y(&buf, "Idle Ping").expect("Idle Ping row");
+    let ping_line = row_text(&buf, y_ping);
+    assert!(ping_line.contains("● 15.0 ms"), "ping: {ping_line}");
+    assert!(
+        ping_line.contains("▼ -15.0 ms (-50.0%)"),
+        "ping delta: {ping_line}"
+    );
+    let x_pd = find_cell_x(&buf, y_ping, "▼ -15.0 ms").unwrap();
+    assert_eq!(buf[(x_pd, y_ping)].fg, colors.down);
+
+    // Jitter (Worse: 1.5 -> 4.0, +2.5 ms, ▲ amber): Higher jitter is worse!
+    let y_jit = find_row_y(&buf, "Jitter").expect("Jitter row");
+    let jit_line = row_text(&buf, y_jit);
+    assert!(jit_line.contains("● 1.5 ms"), "jit: {jit_line}");
+    assert!(
+        jit_line.contains("▲ +2.5 ms (+166.7%)"),
+        "jit delta: {jit_line}"
+    );
+    let x_ja = find_cell_x(&buf, y_jit, "● 1.5 ms").unwrap();
+    let x_jb = find_cell_x(&buf, y_jit, "4.0 ms").unwrap();
+    let x_jd = find_cell_x(&buf, y_jit, "▲ +2.5 ms").unwrap();
+    assert_eq!(buf[(x_ja, y_jit)].fg, colors.down);
+    assert_eq!(buf[(x_jb, y_jit)].fg, colors.warn);
+    assert_eq!(buf[(x_jd, y_jit)].fg, colors.warn);
+
+    // Collect unique metric rows containing `●` across top + scrolled views to verify 1:1 scoreboard (10+2=12)
+    // Modal at 104x34 has w=98, h=26 -> x=3..101, y=4..30; slice strictly to modal interior (4..100).
+    let modal_interior = |b: &Buffer, y: u16| -> String {
+        let mut s = String::new();
+        for x in 4..100 {
+            s.push_str(b[(x, y)].symbol());
+        }
+        s
+    };
+    let mut dot_rows = std::collections::BTreeSet::new();
+    let collect_dots = |b: &Buffer, set: &mut std::collections::BTreeSet<String>| {
+        for y in 5..29 {
+            let line = modal_interior(b, y);
+            let parts: Vec<&str> = line.split('│').collect();
+            if parts.len() == 4 && (parts[1].contains('●') || parts[2].contains('●')) {
+                let key = parts[0].trim_matches(|c: char| c == '▸' || c.is_whitespace());
+                if !key.is_empty() {
+                    set.insert(key.to_string());
+                }
+            }
+        }
+    };
+    collect_dots(&buf, &mut dot_rows);
+
+    // Scroll down to bring `blip Score` (row 15) into view (modal height is capped at 26 rows)
+    app.press_key_for_test(KeyCode::PageDown);
+    app.press_key_for_test(KeyCode::PageDown);
+    app.press_key_for_test(KeyCode::PageDown);
+    let buf_mid = app.render_to_buffer_for_test(104, 34);
+    collect_dots(&buf_mid, &mut dot_rows);
+
+    // blip Score (F -> C is Better!): Winner `● C` MUST be colors.down (NOT amber!), Baseline F muted, Delta green!
+    let y_sc = find_row_y(&buf_mid, "blip Score").expect("blip Score row after scroll");
+    let sc_line = row_text(&buf_mid, y_sc);
+    assert!(sc_line.contains("● C"), "score: {sc_line}");
+    assert!(sc_line.contains("F → C (better)"), "score delta: {sc_line}");
+    let x_sb = find_cell_x(&buf_mid, y_sc, "● C").unwrap();
+    let x_sd = find_cell_x(&buf_mid, y_sc, "F → C").unwrap();
+    assert_eq!(buf_mid[(x_sb, y_sc)].fg, colors.down);
+    assert!(buf_mid[(x_sb, y_sc)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf_mid[(x_sd, y_sc)].fg, colors.down);
+
+    // Verify 1:1 count of visible `●` markers across the whole table matches scoreboard (10 + 2 = 12)!
+    assert_eq!(
+        dot_rows.len(),
+        12,
+        "table ● rows must match 10+2=12 exactly, got: {dot_rows:?}"
+    );
+
+    // --- 3. Move to CHANGES via [End] and verify baseline accent color + Privacy Mode [P] ---
+    app.press_key_for_test(KeyCode::End);
+    let buf_end = app.render_to_buffer_for_test(104, 26);
+    let y_edge = find_row_y(&buf_end, "Edge").expect("Edge change row visible after End");
+    let x_edge_a = find_cell_x(&buf_end, y_edge, "BOM").expect("baseline BOM");
+    let x_edge_b = find_cell_x(&buf_end, y_edge, "SIN").expect("target SIN");
+    assert_eq!(buf_end[(x_edge_a, y_edge)].fg, colors.accent);
+    assert_eq!(buf_end[(x_edge_b, y_edge)].fg, colors.white);
+
+    // Toggle Privacy Mode [P]: CHANGES rows stay visible, zero raw PII leaks, baseline accent, target warn
+    app.press_key_for_test(KeyCode::Char('p'));
+    let buf_priv = app.render_to_buffer_for_test(104, 26);
+    let full_priv: String = (0..buf_priv.area.height)
+        .map(|y| row_text(&buf_priv, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full_priv.contains("PRIVACY"));
+    assert!(!full_priv.contains("198.51.100.10"));
+    assert!(!full_priv.contains("203.0.113.20"));
+    assert!(!full_priv.contains("AlphaISP"));
+    assert!(!full_priv.contains("BetaFiber"));
+    assert!(!full_priv.contains("wg0"));
+    assert!(full_priv.contains("Edge"));
+    assert!(full_priv.contains("Public IP"));
+    assert!(full_priv.contains("Wi-Fi"));
+    let y_ip = find_row_y(&buf_priv, "Public IP").expect("redacted Public IP row");
+    let ip_line = row_text(&buf_priv, y_ip);
+    let arrow_pos = ip_line.find('→').expect("arrow in redacted Public IP");
+    // Baseline redacted mask before → is accent; target redacted mask after → is warn
+    let x_mask_a = find_cell_x(&buf_priv, y_ip, "░░░.░░░").unwrap();
+    assert_eq!(buf_priv[(x_mask_a, y_ip)].fg, colors.accent);
+    let after_arrow_x = (0..buf_priv.area.width)
+        .find(|&x| {
+            let mut acc = 0usize;
+            for cx in 0..x {
+                acc += buf_priv[(cx, y_ip)].symbol().len();
+            }
+            acc > arrow_pos && buf_priv[(x, y_ip)].symbol() == "░"
+        })
+        .expect("redacted target IP cell");
+    assert_eq!(buf_priv[(after_arrow_x, y_ip)].fg, colors.warn);
+    // Turn Privacy Mode back off
+    app.press_key_for_test(KeyCode::Char('p'));
+
+    // --- 4. Swap [S]: #2 vs #1 flips scoreboard to `A wins 10–2` (accent) ---
+    app.press_key_for_test(KeyCode::Char('s'));
+    let (_, _, sa, sb, _, cur_after_swap, scr_after_swap) = app.compare_state_for_test();
+    assert_eq!((sa, sb), (Some(id2), Some(id1)));
+    assert_eq!((cur_after_swap, scr_after_swap), (0, 0));
+    let buf_swap = app.render_to_buffer_for_test(104, 34);
+    let swap_top = row_text(&buf_swap, top_y);
+    assert!(
+        swap_top.contains("A wins 10–2"),
+        "expected flipped A wins 10-2, got: {swap_top}"
+    );
+    let swap_badge_x = find_cell_x(&buf_swap, top_y, "A wins 10–2").unwrap();
+    assert_eq!(buf_swap[(swap_badge_x, top_y)].fg, colors.accent);
+
+    // --- 5. Close Compare [Esc]: keeps baseline #1 checked & parks cursor on #1 (second run after swap) ---
+    app.press_key_for_test(KeyCode::Esc);
+    let (open, base, a_id, b_id, _, _, _) = app.compare_state_for_test();
+    assert!(!open);
+    assert_eq!(base, Some(id1));
+    assert_eq!((a_id, b_id), (None, None));
+
+    // --- 6. Scenario B: Compare #3 (A+) vs #4 (A, download-only, ties on Down/Ping/Jitter/Loss) ---
+    // Clear baseline #1 with Esc in HISTORY, then select #3 (idx 1) and Space on #4 (idx 0)
+    app.press_key_for_test(KeyCode::Esc);
+    assert_eq!(app.compare_state_for_test().1, None);
+    // Move to idx 1 (#3)
+    while app.compare_state_for_test().4 > 1 {
+        app.press_key_for_test(KeyCode::Up);
+    }
+    while app.compare_state_for_test().4 < 1 {
+        app.press_key_for_test(KeyCode::Down);
+    }
+    app.press_key_for_test(KeyCode::Char(' ')); // select #3
+    app.press_key_for_test(KeyCode::Up); // idx 0 (#4)
+    app.press_key_for_test(KeyCode::Char(' ')); // open COMPARE #3 vs #4
+    assert_eq!(
+        (
+            app.compare_state_for_test().2,
+            app.compare_state_for_test().3
+        ),
+        (Some(id3), Some(id4))
+    );
+
+    let buf_34 = app.render_to_buffer_for_test(104, 34);
+    // Download ties at 500.00 Mbps -> no ●, both white, delta `· same` muted
+    let y_d34 = find_row_y(&buf_34, "Download").unwrap();
+    let d34_line = row_text(&buf_34, y_d34);
+    assert!(!d34_line.contains('●'), "tie must have no ●: {d34_line}");
+    assert!(d34_line.contains("· same"), "tie delta: {d34_line}");
+    // Upload is download-only on #4 -> `—` and no ●
+    let y_u34 = find_row_y(&buf_34, "Upload").unwrap();
+    let u34_line = row_text(&buf_34, y_u34);
+    assert!(!u34_line.contains('●'), "unknown upload must have no ●");
+    assert!(u34_line.contains("200.00 Mbps") && u34_line.contains('—'));
+    // blip Score A+ -> A (Worse!): Baseline `● A+` MUST be green bold, Target `A` MUST be amber (NOT green!), Delta amber!
+    let y_s34 = find_row_y(&buf_34, "blip Score").unwrap();
+    let s34_line = row_text(&buf_34, y_s34);
+    assert!(s34_line.contains("● A+"), "score 34: {s34_line}");
+    assert!(s34_line.contains("A+ → A (worse)"), "score 34: {s34_line}");
+    let x_s34_a = find_cell_x(&buf_34, y_s34, "● A+").unwrap();
+    assert_eq!(buf_34[(x_s34_a, y_s34)].fg, colors.down);
+    assert!(buf_34[(x_s34_a, y_s34)].modifier.contains(Modifier::BOLD));
+    // Find Target B's `A` cell inside modal interior (between second `│` and third `│`)
+    let vbar_cols: Vec<u16> = (4..100)
+        .filter(|&x| buf_34[(x, y_s34)].symbol() == "│")
+        .collect();
+    assert_eq!(vbar_cols.len(), 3);
+    let x_s34_b = ((vbar_cols[1] + 1)..vbar_cols[2])
+        .find(|&x| buf_34[(x, y_s34)].symbol() == "A")
+        .expect("Target B grade A cell");
+    assert_eq!(
+        buf_34[(x_s34_b, y_s34)].fg,
+        colors.warn,
+        "regressed target grade A in A+ -> A must be amber, not green"
+    );
+
+    // --- 7. Narrow 80x24 terminal: Down/Home/End scrolling + no_color highlight ---
+    app.set_no_color_for_test(true);
+    app.press_key_for_test(KeyCode::Down);
+    app.press_key_for_test(KeyCode::Down);
+    let buf_80 = app.render_to_buffer_for_test(80, 24);
+    let nc = TuiColors::from_theme("default", true);
+    let y_cur = find_row_y(&buf_80, "▸").expect("cursor gutter ▸ in 80x24");
+    let x_g = find_cell_x(&buf_80, y_cur, "▸").unwrap();
+    // Active row cells right after gutter have no_color select_bg (White) and select_fg (Black)
+    assert_eq!(buf_80[(x_g + 1, y_cur)].bg, nc.select_bg);
+    assert_eq!(buf_80[(x_g + 1, y_cur)].fg, nc.select_fg);
 }

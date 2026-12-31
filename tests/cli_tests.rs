@@ -101,6 +101,83 @@ fn test_cli_subprocess_modes() {
     assert!(md_text.contains("# `blip` Speed Test Export"));
     assert!(md_text.contains("`******`"));
 
+    // Insert a second run and verify --compare (ASCII, JSON privacy, Markdown privacy)
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO results (tested_at, ping_ms, download_mbps, upload_mbps, isp, location, ip, iface, vpn, down_mb, up_mb, edge)
+             VALUES ('2026-12-16 12:00', 10.0, 250.0, 80.0, 'AcmeISP', 'City, CC', '198.51.100.2', 'Ethernet (en7)', '', 50.0, 20.0, 'BOM (Mumbai, IN)')",
+            [],
+        )
+        .unwrap();
+    }
+    let out = std::process::Command::new(bin)
+        .args(["--compare", "--no-unicode", "--no-color", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let cmp_ascii = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        cmp_ascii.is_ascii(),
+        "expected pure ASCII compare output, got: {cmp_ascii}"
+    );
+    assert!(cmp_ascii.contains("COMPARE"));
+
+    let out = std::process::Command::new(bin)
+        .args(["--compare", "--json", "--privacy", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let cmp_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(cmp_json["privacy_mode"], true);
+    assert_eq!(cmp_json["deltas"]["download_mbps"]["delta"], 150.0);
+    assert!(cmp_json["baseline"]["ip"].is_null());
+    assert_eq!(cmp_json["baseline"]["iface"], "Wi-Fi");
+    assert_eq!(cmp_json["target"]["iface"], "Ethernet");
+
+    // --compare --md uses full labels and markdown table structure
+    let out = std::process::Command::new(bin)
+        .args(["--compare", "--md", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let cmp_md = String::from_utf8_lossy(&out.stdout);
+    assert!(cmp_md.contains("## blip Compare:"));
+    assert!(cmp_md.contains("| Download |"));
+    assert!(cmp_md.contains("| Idle Ping |"));
+    assert!(cmp_md.contains("### Environment Changes"));
+
+    // --compare --no-unicode --no-color has zero ANSI escapes and zero double signs
+    let out = std::process::Command::new(bin)
+        .args(["--compare", "--no-unicode", "--no-color", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let cmp_ascii = String::from_utf8_lossy(&out.stdout);
+    assert!(!cmp_ascii.contains('\x1b'));
+    assert!(!cmp_ascii.contains("+ +") && !cmp_ascii.contains("- -"));
+    assert!(cmp_ascii.contains("+150.00 Mbps"));
+
+    // --compare error cases: same run ID and missing run ID exit non-zero
+    let out = std::process::Command::new(bin)
+        .args(["--compare", "latest", "latest", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let out = std::process::Command::new(bin)
+        .args(["--compare", "9999", "--json", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let cmp_err: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(cmp_err["ok"], false);
+
     let blip_home = dir.path().join("blip_home");
     std::fs::create_dir_all(&blip_home).unwrap();
 

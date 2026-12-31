@@ -103,6 +103,21 @@ for all runs).
 Filterable by server ID or edge node IATA with
 .BR \-\-server .
 .TP
+.BI \-\-compare " [A] [B]"
+Compare two saved runs side-by-side (throughput, latency, bufferbloat,
+.BR "blip Score" ,
+App Readiness shifts, notes, and changed environment fields).
+Omit arguments to compare
+.B prev
+vs
+.BR latest ,
+pass one ID to compare it against
+.BR latest ,
+or pass two run IDs / aliases
+.RB ( prev ", " latest ).
+Respects
+.BR \-\-json ", " \-\-md ", " \-\-privacy ", " \-\-unit ", " \-\-server ", and " \-\-db .
+.TP
 .BI \-\-export " PATH"
 Export saved test history atomically to
 .I PATH
@@ -111,14 +126,12 @@ respects
 .BR \-\-history ", " \-\-server ", " \-\-privacy ", and " \-\-db ).
 .TP
 .B \-\-md
-Output saved history as a Markdown table (use with
-.B \-\-history
-or
-.BR \-\-export ).
+Output saved history or comparison as a Markdown table (use with
+.BR \-\-history ", " \-\-compare ", or " \-\-export ).
 .TP
 .BI \-\-unit " UNIT"
 Speed display unit for
-.BR \-\-history :
+.BR \-\-history " and " \-\-compare :
 .B mbps
 (fixed Mbps) or
 .B auto
@@ -574,6 +587,36 @@ Toggle Privacy Mode.
 .B D
 Delete the selected run from SQLite history (with confirmation prompt).
 .TP
+.B Space\fR / \fBX
+Select a run with a
+.B ✓
+marker and row highlight
+.RB ( Space );
+press
+.B Space
+again on the same row to clear, or on a second row to open the side-by-side
+.B COMPARE
+modal immediately (closing keeps the first row selected and parks the cursor on
+the second row unselected). Press
+.B X
+for one-key quick compare from
+.B HISTORY
+or
+.BR "Run Details" .
+Inside Compare:
+.B Left/Right
+steps Target B while holding Baseline A fixed,
+.B Up/Down
+highlights and scrolls rows,
+.B S
+swaps A and B,
+.B Y
+copies a Markdown diff to the clipboard,
+.B P
+toggles Privacy Mode, and
+.B Esc / Q / X
+closes.
+.TP
 .B Ctrl+K\fR / \fBCtrl+P\fR / \fBCtrl+/
 Open the floating Spotlight universal search & command palette from the
 main TUI or non-text modals to jump directly to actions, settings
@@ -744,6 +787,11 @@ Attach a note to a CLI run or update an existing run's note:
 .B blip \-\-cli \-\-note "After router firmware update"
 .br
 .B blip \-\-edit\-note 42 \-\-note "Enabled SQM CAKE"
+.TP
+Compare two saved runs side-by-side (default prev vs latest, or Markdown diff by ID):
+.B blip \-\-compare
+.br
+.B blip \-\-compare 41 42 \-\-md
 .TP
 Run a self-hosted server and test from a headless CLI client (LAN or Tailscale):
 .B blip \-\-serve \-\-cli \-\-lan \-\-token mysecret

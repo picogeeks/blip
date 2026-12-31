@@ -8,6 +8,10 @@ use clap::{ArgAction, Parser, ValueEnum};
 use serde::Serialize;
 
 use crate::bufferbloat::{compute_blip_score, compute_suitability, explain_glossary, Rating};
+use crate::compare::{
+    build_comparison, render_compare_json, render_compare_markdown, render_compare_pretty,
+    resolve_compare_pair,
+};
 use crate::config::{remove_custom_server, upsert_custom_server, CustomServerEntry};
 use crate::constants::{
     build_logo_lines, format_edge_node, format_mb_pair_cell, format_speed_cell, format_speed_parts,
@@ -141,6 +145,14 @@ pub struct CliArgs {
     pub history: Option<usize>,
 
     #[arg(
+        long = "compare",
+        num_args = 0..=2,
+        value_name = "RUN",
+        help = "Compare two saved runs side-by-side (default: prev vs latest; accepts run IDs, 'prev', or 'latest')"
+    )]
+    pub compare: Option<Vec<String>>,
+
+    #[arg(
         long = "export",
         value_name = "PATH",
         help = "Export saved test history to PATH (.csv, .json, or .md; respects --history, --server, --privacy, --db)"
@@ -150,7 +162,7 @@ pub struct CliArgs {
     #[arg(
         long = "md",
         conflicts_with_all = ["simple", "csv", "json"],
-        help = "Output history as Markdown table (use with --history or --export)"
+        help = "Output --history, --compare, or --export as Markdown"
     )]
     pub md: bool,
 
@@ -221,7 +233,7 @@ pub struct CliArgs {
         long = "unit",
         value_parser = ["mbps", "auto"],
         value_name = "UNIT",
-        help = "Speed display unit for --history (mbps or auto; overrides saved TUI preference)"
+        help = "Speed display unit for --history and --compare (mbps or auto; overrides saved TUI preference)"
     )]
     pub unit: Option<String>,
 
@@ -2268,6 +2280,74 @@ pub fn run_cli_edit_note(
             1
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_cli_compare(
+    specs: &[String],
+    privacy: bool,
+    db_path: &Path,
+    as_json: bool,
+    as_md: bool,
+    no_color: bool,
+    theme: &str,
+    server_filter: Option<&str>,
+    unit_override: Option<&str>,
+) -> i32 {
+    let is_tty = std::io::stdout().is_terminal();
+    let use_color = is_tty && !no_color && std::env::var("NO_COLOR").is_err() && !as_json && !as_md;
+
+    let (raw_rows, saved_unit) = match HistoryStore::open(db_path) {
+        Ok(s) => {
+            let rows = s.fetch_all().unwrap_or_default();
+            let u = s
+                .get_pref("speed_unit")
+                .as_deref()
+                .and_then(SpeedUnit::parse)
+                .unwrap_or_default();
+            (rows, u)
+        }
+        Err(e) => {
+            if as_json {
+                let payload = serde_json::json!({
+                    "ok": false,
+                    "error": format!("Failed to open history database: {e}"),
+                });
+                println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            } else {
+                eprintln!("blip: --compare: failed to open history database: {e}");
+            }
+            return 1;
+        }
+    };
+    let unit = unit_override
+        .and_then(SpeedUnit::parse)
+        .unwrap_or(saved_unit);
+    let all_rows = filter_history_by_server(&raw_rows, server_filter);
+    let (a, b) = match resolve_compare_pair(&all_rows, specs) {
+        Ok(pair) => pair,
+        Err(err) => {
+            if as_json {
+                let payload = serde_json::json!({
+                    "ok": false,
+                    "error": err,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            } else {
+                eprintln!("blip: --compare: {err}");
+            }
+            return 1;
+        }
+    };
+    let report = build_comparison(a, b, privacy, unit);
+    if as_json {
+        println!("{}", render_compare_json(&report));
+    } else if as_md {
+        print!("{}", render_compare_markdown(&report));
+    } else {
+        print!("{}", render_compare_pretty(&report, !use_color, theme));
+    }
+    0
 }
 
 #[allow(clippy::too_many_arguments)]
