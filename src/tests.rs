@@ -6304,6 +6304,46 @@ fn note_editor_wraps_a_grapheme_wider_than_the_row() {
 }
 
 #[test]
+fn wrap_text_lines_wraps_and_ellipsizes_by_terminal_cells() {
+    use crate::tui::wrap_text_lines;
+    use ratatui::text::Span;
+
+    // 34 wide CJK chars (68 cells) + "END" (3 cells) at Run Details 80x24 budget (50 cells).
+    let note = format!("{}END", "界".repeat(34));
+    let wrapped = wrap_text_lines(&note, 50, 2, true);
+    assert_eq!(wrapped.len(), 2);
+    assert_eq!(wrapped[0], "界".repeat(25));
+    assert_eq!(wrapped[1], format!("{}END", "界".repeat(9)));
+    assert!(wrapped.iter().all(|l| Span::raw(l.as_str()).width() <= 50));
+
+    // Combining accent stays attached to its base char and counts as 1 cell.
+    let accent = wrap_text_lines("1234567e\u{301}界", 8, 2, false);
+    assert_eq!(accent, vec!["1234567e\u{301}", "界"]);
+
+    // Truncated wide line keeps ellipsis strictly inside max_w terminal cells.
+    let long_cjk = "界".repeat(30);
+    let truncated = wrap_text_lines(&long_cjk, 10, 2, true);
+    assert_eq!(truncated.len(), 2);
+    assert_eq!(truncated[0], "界".repeat(5));
+    assert_eq!(truncated[1], format!("{}...", "界".repeat(3)));
+    assert!(truncated
+        .iter()
+        .all(|l| Span::raw(l.as_str()).width() <= 10));
+
+    // Oversized single grapheme (Indic virama conjunct) advances without hanging,
+    // and trailing words still land on the next line.
+    let conjunct = format!("{}क END", "क\u{094d}".repeat(10));
+    let indic = wrap_text_lines(&conjunct, 8, 3, false);
+    assert_eq!(indic.len(), 2);
+    assert_eq!(indic[0], format!("{}क", "क\u{094d}".repeat(10)));
+    assert_eq!(indic[1], "END");
+
+    // Word boundary wrapping respects display cells.
+    let mixed = wrap_text_lines("ab 界界界", 8, 2, false);
+    assert_eq!(mixed, vec!["ab", "界界界"]);
+}
+
+#[test]
 fn test_release_notes_highlights_and_markdown_cleanup() {
     use crate::update::{
         extract_highlights_section, format_notes_plain_line, has_details_beyond_highlights,

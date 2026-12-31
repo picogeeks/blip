@@ -900,9 +900,10 @@ fn matching_filter_fields(prefix: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Word-wrap `text` into lines of at most `max_w` Unicode scalar values.
-/// Breaks overly long unbroken tokens across lines so text never clips out of bounds.
-/// When `truncate_last` is true and lines exceed `max_lines`, the last line is ellipsized.
+/// Word-wrap `text` into lines of at most `max_w` terminal display cells.
+/// Breaks overly long unbroken tokens on grapheme boundaries so text never
+/// clips out of bounds. When `truncate_last` is true and lines exceed
+/// `max_lines`, the last line is ellipsized within `max_w` display cells.
 pub(crate) fn wrap_text_lines(
     text: &str,
     max_w: usize,
@@ -910,45 +911,48 @@ pub(crate) fn wrap_text_lines(
     truncate_last: bool,
 ) -> Vec<String> {
     let w = max_w.max(4);
+    let single_line = text.replace('\n', " ");
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
-    let mut cur_len = 0usize;
+    let mut cur_w = 0usize;
 
-    for word in text.split(' ') {
-        let word_len = word.chars().count();
-        if cur_len == 0 {
-            if word_len <= w {
-                current.push_str(word);
-                cur_len = word_len;
-            } else {
-                for ch in word.chars() {
-                    if cur_len == w {
-                        lines.push(std::mem::take(&mut current));
-                        cur_len = 0;
-                    }
-                    current.push(ch);
-                    cur_len += 1;
+    let push_long_word =
+        |word: &str, lines: &mut Vec<String>, current: &mut String, cur_w: &mut usize| {
+            for glyph in Span::raw(word).styled_graphemes(Style::default()) {
+                let gw = Span::raw(glyph.symbol).width();
+                if *cur_w + gw > w && !current.is_empty() {
+                    lines.push(std::mem::take(current));
+                    *cur_w = 0;
                 }
+                current.push_str(glyph.symbol);
+                *cur_w += gw;
             }
-        } else if cur_len + 1 + word_len <= w {
+        };
+
+    for word in single_line.split(' ') {
+        let word_w: usize = Span::raw(word)
+            .styled_graphemes(Style::default())
+            .map(|g| Span::raw(g.symbol).width())
+            .sum();
+        if current.is_empty() {
+            if word_w <= w {
+                current.push_str(word);
+                cur_w = word_w;
+            } else {
+                push_long_word(word, &mut lines, &mut current, &mut cur_w);
+            }
+        } else if cur_w + 1 + word_w <= w {
             current.push(' ');
             current.push_str(word);
-            cur_len += 1 + word_len;
+            cur_w += 1 + word_w;
         } else {
             lines.push(std::mem::take(&mut current));
-            cur_len = 0;
-            if word_len <= w {
+            cur_w = 0;
+            if word_w <= w {
                 current.push_str(word);
-                cur_len = word_len;
+                cur_w = word_w;
             } else {
-                for ch in word.chars() {
-                    if cur_len == w {
-                        lines.push(std::mem::take(&mut current));
-                        cur_len = 0;
-                    }
-                    current.push(ch);
-                    cur_len += 1;
-                }
+                push_long_word(word, &mut lines, &mut current, &mut cur_w);
             }
         }
     }
@@ -961,7 +965,16 @@ pub(crate) fn wrap_text_lines(
         if truncate_last {
             if let Some(last) = lines.last_mut() {
                 let keep = w.saturating_sub(3);
-                let cut: String = last.chars().take(keep).collect();
+                let mut cut = String::new();
+                let mut cut_w = 0usize;
+                for glyph in Span::raw(last.as_str()).styled_graphemes(Style::default()) {
+                    let gw = Span::raw(glyph.symbol).width();
+                    if cut_w + gw > keep {
+                        break;
+                    }
+                    cut.push_str(glyph.symbol);
+                    cut_w += gw;
+                }
                 *last = format!("{}...", cut.trim_end());
             }
         }
