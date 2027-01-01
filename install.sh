@@ -439,8 +439,12 @@ case "$INSTALL_DIR" in
         ;;
 esac
 MAN_PATH="$MAN_DIR/man1/${PROG}.1"
-DESKTOP_PATH="${XDG_DATA_HOME:-${HOME:-}/.local/share}/applications/${PROG}.desktop"
-DESKTOP_ICON_PATH="${XDG_DATA_HOME:-${HOME:-}/.local/share}/icons/hicolor/scalable/apps/${PROG}.svg"
+XDG_DATA_ROOT="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+BASH_COMP_PATH="$XDG_DATA_ROOT/bash-completion/completions/${PROG}"
+ZSH_COMP_PATH="$XDG_DATA_ROOT/zsh/site-functions/_${PROG}"
+FISH_COMP_PATH="${XDG_CONFIG_HOME:-${HOME:-}/.config}/fish/completions/${PROG}.fish"
+DESKTOP_PATH="$XDG_DATA_ROOT/applications/${PROG}.desktop"
+DESKTOP_ICON_PATH="$XDG_DATA_ROOT/icons/hicolor/scalable/apps/${PROG}.svg"
 
 # ---------------------------------------------------------------------------
 # Shell PATH profile helpers (Bash, Zsh, Fish, POSIX sh)
@@ -697,6 +701,16 @@ if [ "$UNINSTALL" -eq 1 ]; then
             ok_row 'Removed' "$MAN_PATH"
         fi
     fi
+    for comp_candidate in "$BASH_COMP_PATH" "$ZSH_COMP_PATH" "$FISH_COMP_PATH"; do
+        if [ -e "$comp_candidate" ]; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                row 'Would remove' "$(pretty_path "$comp_candidate")"
+            else
+                rm -f "$comp_candidate"
+                ok_row 'Removed' "$(pretty_path "$comp_candidate")"
+            fi
+        fi
+    done
     if [ -e "$DESKTOP_PATH" ]; then
         if [ "$DRY_RUN" -eq 1 ]; then
             row 'Would remove' "$DESKTOP_PATH"
@@ -978,6 +992,30 @@ if "$INSTALL_DIR/$PROG" --man > "$TMPDIR/${PROG}.1" 2>/dev/null \
     ok_row 'Man page' "$MAN_PATH"
 else
     note_row 'Man page' "could not write to $MAN_PATH (run: blip --man)"
+fi
+
+INSTALLED_COMPS=""
+if "$INSTALL_DIR/$PROG" --completions bash > "$TMPDIR/${PROG}.bash" 2>/dev/null \
+    && mkdir -p "$(dirname "$BASH_COMP_PATH")" 2>/dev/null \
+    && install -m 0644 "$TMPDIR/${PROG}.bash" "$BASH_COMP_PATH" 2>/dev/null; then
+    INSTALLED_COMPS="bash"
+fi
+if is_user_shell "zsh" || [ -f "$ZSHRC_PATH" ] || command -v zsh >/dev/null 2>&1; then
+    if "$INSTALL_DIR/$PROG" --completions zsh > "$TMPDIR/_${PROG}" 2>/dev/null \
+        && mkdir -p "$(dirname "$ZSH_COMP_PATH")" 2>/dev/null \
+        && install -m 0644 "$TMPDIR/_${PROG}" "$ZSH_COMP_PATH" 2>/dev/null; then
+        INSTALLED_COMPS="${INSTALLED_COMPS:+$INSTALLED_COMPS, }zsh"
+    fi
+fi
+if is_user_shell "fish" || [ -d "$FISH_CONFIG_ROOT" ] || command -v fish >/dev/null 2>&1; then
+    if "$INSTALL_DIR/$PROG" --completions fish > "$TMPDIR/${PROG}.fish" 2>/dev/null \
+        && mkdir -p "$(dirname "$FISH_COMP_PATH")" 2>/dev/null \
+        && install -m 0644 "$TMPDIR/${PROG}.fish" "$FISH_COMP_PATH" 2>/dev/null; then
+        INSTALLED_COMPS="${INSTALLED_COMPS:+$INSTALLED_COMPS, }fish"
+    fi
+fi
+if [ -n "$INSTALLED_COMPS" ]; then
+    ok_row 'Completions' "$INSTALLED_COMPS"
 fi
 
 if [ "$OS_NAME" = "linux" ]; then

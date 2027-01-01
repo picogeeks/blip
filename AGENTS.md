@@ -4,7 +4,7 @@
 `blip` is a fast, self-contained Terminal User Interface (TUI) and CLI internet speed test and historical bandwidth monitor written in Rust (rewritten from the original Python implementation).
 
 - **Crate Stack & Minimal Footprint:**
-  - CLI: `clap` (derive)
+  - CLI: `clap` (derive) + `clap_complete` (shell completions with offline dynamic values)
   - TUI: `ratatui` + `crossterm`
   - Network/TLS: `ureq` + `rustls` (`rustls-native-certs` OS trust store + `webpki-roots` fallback + custom `--ca-cert` PEM + `ring` Ed25519 registry signature verification, zero OpenSSL)
   - Storage: `rusqlite` with `bundled` SQLite (no system `libsqlite3` dependency)
@@ -18,6 +18,7 @@
   - `src/bufferbloat.rs` — `blip Score`, suitability ratings, gateway diagnosis, and glossary
   - `src/export.rs` — CSV/JSON/Markdown export formatters, privacy masking, and atomic writes
   - `src/compare.rs` — Side-by-side run comparison (`--compare [A] [B]` & TUI `[X]`), `prev`/`latest`/ID resolution, throughput/latency/bloat/score/App Readiness/environment diffs, and Pretty/JSON/Markdown formatters with Privacy Mode parity
+  - `src/completions.rs` — Shell completion generator (`--completions bash|zsh|fish|powershell` via `clap_complete`) and fast offline hidden `--complete <KIND>` callback for servers, countries, and saved runs
   - `src/config.rs` — `~/.blip/config.json` (`BLIP_CONFIG`) loader, atomic `save_custom_servers` / `upsert_custom_server` / `remove_custom_server`, and `CLI > env > config > default` precedence
   - `src/history.rs` — Thread-safe SQLite `HistoryStore` with idempotent migrations (stores `pinned_servers` and UI prefs)
   - `src/serve.rs` — Built-in pure-Rust HTTP/1.1 keep-alive `--serve` server (default `127.0.0.1:5210`, `--lan`, `--port`, auto 4-char pairing code / `--token` / `--no-auth`, connection/size caps, `100 ms` TUI monitor, and headless `--cli`/`--json`)

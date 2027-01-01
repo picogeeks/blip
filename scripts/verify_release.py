@@ -694,10 +694,16 @@ class Verifier:
             self.check("install.sh succeeds in isolated Fish+Bash HOME", inst1.returncode == 0, inst1.stderr or inst1.stdout)
             installed_bin = home1 / ".local" / "bin" / "blip"
             fish_conf = home1 / ".config" / "fish" / "conf.d" / "blip.fish"
+            bash_comp = home1 / ".local" / "share" / "bash-completion" / "completions" / "blip"
+            zsh_comp = home1 / ".local" / "share" / "zsh" / "site-functions" / "_blip"
+            fish_comp = home1 / ".config" / "fish" / "completions" / "blip.fish"
             self.check(
-                "installs binary, man page, Fish conf.d, Bash/Zsh/POSIX blocks, and bottom Fish reload hint",
+                "installs binary, man page, shell completions, Fish conf.d, Bash/Zsh/POSIX blocks, and bottom Fish reload hint",
                 installed_bin.is_file()
                 and (home1 / ".local" / "share" / "man" / "man1" / "blip.1").is_file()
+                and bash_comp.is_file()
+                and zsh_comp.is_file()
+                and fish_comp.is_file()
                 and fish_conf.is_file()
                 and "# >>> blip initialize >>>" in (home1 / ".bashrc").read_text()
                 and "# >>> blip initialize >>>" in (home1 / ".profile").read_text()
@@ -844,9 +850,12 @@ class Verifier:
                 timeout=15,
             )
             self.check(
-                "--uninstall removes binary, Fish conf.d, and PATH blocks while preserving symlink & ~/.blip",
+                "--uninstall removes binary, shell completions, Fish conf.d, and PATH blocks while preserving symlink & ~/.blip",
                 uninst.returncode == 0
                 and not installed_bin.exists()
+                and not bash_comp.exists()
+                and not zsh_comp.exists()
+                and not fish_comp.exists()
                 and not fish_conf.exists()
                 and (home1 / ".bashrc").read_text() == "alias ll='ls -la'\n"
                 and (home1 / ".profile").read_text() == "# user profile\n"

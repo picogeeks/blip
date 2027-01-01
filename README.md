@@ -113,7 +113,7 @@ blip --cli
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash
 ```
 
-Detects your OS/CPU, verifies SHA-256, clears macOS quarantine, installs the `blip(1)` manual page (`man blip`), configures `PATH` idempotently across `bash`, `zsh`, `fish`, and POSIX `sh` when needed, and on Linux adds a `.desktop` menu entry (`~/.local/share/applications/blip.desktop`).
+Detects your OS/CPU, verifies SHA-256, clears macOS quarantine, installs the `blip(1)` manual page (`man blip`) and shell completions (Bash, Zsh, Fish), configures `PATH` idempotently across `bash`, `zsh`, `fish`, and POSIX `sh` when needed, and on Linux adds a `.desktop` menu entry (`~/.local/share/applications/blip.desktop`).
 
 <details>
 <summary>Advanced installer options (custom dir, pinned version, dry run, skip PATH/desktop, ASCII mode)</summary>
@@ -407,6 +407,7 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | :--- | :--- | :--- |
 | `-v`, `--version` | — | Show `blip` version and exit |
 | `--man` | `false` | Print the roff manual page (`blip(1)`) to `stdout` and exit |
+| `--completions SHELL` | — | Print shell completion script (`bash`, `zsh`, `fish`, `powershell`) with offline dynamic servers, countries, and run IDs, then exit |
 | `--changelog` | `false` | Print the bundled release changelog (supports `--json`) and exit |
 | `--check-update` | `false` | Check GitHub Releases for a newer version (with release notes) and exit |
 | `-c`, `--copy` | `false` | Copy the upgrade command to the clipboard (implies `--check-update`) |
@@ -471,6 +472,25 @@ blip --history --db /path/to.db     # Use a custom SQLite database
 | `--uninstall-desktop` | `false` | Remove the Linux `.desktop` launcher and exit |
 
 </details>
+
+### Shell auto-completion
+
+Homebrew (`brew install`) and `install.sh` install completions automatically. For Cargo, npm, PyPI, or manual setups (Bash, Zsh, Fish, PowerShell), `blip --completions <shell>` generates completion scripts directly from the CLI definition with fast offline tab-completion for `--server`, `--country`, `--compare`, `--edit-note`, and server management flags:
+
+```bash
+# Bash (~/.bashrc, compatible with macOS Bash 3.2 and Bash 4/5)
+eval "$(blip --completions bash)"
+
+# Zsh (~/.zshrc, after compinit / oh-my-zsh)
+eval "$(blip --completions zsh)"
+# Or autoload via fpath: blip --completions zsh > ~/.local/share/zsh/site-functions/_blip
+
+# Fish
+blip --completions fish > ~/.config/fish/completions/blip.fish
+
+# PowerShell ($PROFILE)
+blip --completions powershell | Out-String | Invoke-Expression
+```
 
 ---
 

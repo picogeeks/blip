@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use chrono::Local;
-use clap::{ArgAction, Parser, ValueEnum};
+use clap::{ArgAction, Parser, ValueEnum, ValueHint};
 use serde::Serialize;
 
 use crate::bufferbloat::{compute_blip_score, compute_suitability, explain_glossary, Rating};
@@ -12,6 +12,7 @@ use crate::compare::{
     build_comparison, render_compare_json, render_compare_markdown, render_compare_pretty,
     resolve_compare_pair,
 };
+use crate::completions::CompletionShell;
 use crate::config::{remove_custom_server, upsert_custom_server, CustomServerEntry};
 use crate::constants::{
     build_logo_lines, format_edge_node, format_mb_pair_cell, format_speed_cell, format_speed_parts,
@@ -84,6 +85,17 @@ pub struct CliArgs {
     #[arg(long = "man", help = "Print the roff manual page to stdout and exit")]
     pub man: bool,
 
+    #[arg(
+        long = "completions",
+        value_enum,
+        value_name = "SHELL",
+        help = "Print shell completion script (bash, zsh, fish, powershell) to stdout and exit"
+    )]
+    pub completions: Option<CompletionShell>,
+
+    #[arg(long = "complete", hide = true, value_name = "KIND")]
+    pub complete: Option<String>,
+
     #[arg(long = "changelog", help = "Print the release changelog and exit")]
     pub changelog: bool,
 
@@ -155,6 +167,7 @@ pub struct CliArgs {
     #[arg(
         long = "export",
         value_name = "PATH",
+        value_hint = ValueHint::FilePath,
         help = "Export saved test history to PATH (.csv, .json, or .md; respects --history, --server, --privacy, --db)"
     )]
     pub export: Option<PathBuf>,
@@ -207,6 +220,7 @@ pub struct CliArgs {
     #[arg(
         long = "db",
         value_name = "PATH",
+        value_hint = ValueHint::FilePath,
         help = "Path to SQLite history database"
     )]
     pub db: Option<PathBuf>,
@@ -298,6 +312,7 @@ pub struct CliArgs {
     #[arg(
         long = "up-url",
         value_name = "URL",
+        value_hint = ValueHint::Url,
         help = "Explicit upload endpoint URL for custom/static HTTP servers"
     )]
     pub up_url: Option<String>,
@@ -305,6 +320,7 @@ pub struct CliArgs {
     #[arg(
         long = "ping-url",
         value_name = "URL",
+        value_hint = ValueHint::Url,
         help = "Explicit ping/latency probe URL for custom servers"
     )]
     pub ping_url: Option<String>,
@@ -399,6 +415,7 @@ pub struct CliArgs {
     #[arg(
         long = "url",
         value_name = "URL",
+        value_hint = ValueHint::Url,
         help = "Server URL (base URL or static file URL) for --server-add"
     )]
     pub server_url: Option<String>,
@@ -443,6 +460,7 @@ pub struct CliArgs {
     #[arg(
         long = "ca-cert",
         value_name = "PATH",
+        value_hint = ValueHint::FilePath,
         help = "Path to a custom PEM CA certificate bundle (overrides BLIP_CA_CERT / SSL_CERT_FILE)"
     )]
     pub ca_cert: Option<PathBuf>,

@@ -47,6 +47,14 @@ Print version information and exit.
 .B \-\-man
 Print this roff manual page to standard output and exit.
 .TP
+.BI \-\-completions " SHELL"
+Print a shell completion script for
+.BR bash ", " zsh ", " fish ", or " powershell
+to standard output and exit.
+Includes fast offline dynamic completion for
+.BR \-\-server ", " \-\-country ", " \-\-compare ", " \-\-edit\-note ", "
+.BR \-\-server\-pin ", " \-\-server\-unpin ", and " \-\-server\-remove .
+.TP
 .B \-\-changelog
 Print the release changelog (supports
 .BR \-\-json )
@@ -800,6 +808,11 @@ Run a self-hosted server and test from a headless CLI client (LAN or Tailscale):
 .TP
 Install or view this manual page directly:
 .B blip \-\-man > ~/.local/share/man/man1/blip.1 && man blip
+.TP
+Enable shell tab-completion (Bash, Zsh, Fish, or PowerShell):
+.B eval "$(blip \-\-completions bash)"
+.br
+.B blip \-\-completions fish > ~/.config/fish/completions/blip.fish
 .SH AUTHORS
 Written by Soumitri Pattnaik (picogeeks.com).
 .SH REPORTING BUGS
