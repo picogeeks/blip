@@ -41,7 +41,7 @@ jobs:
             echo "Seeded Pages registry from checked-in docs/registry baseline"
           fi
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
       - id: deployment
