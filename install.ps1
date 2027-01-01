@@ -119,6 +119,8 @@ try {
     }
 
     Write-Host "Installed $VerOut to $Dest"
+    Write-Host "Tip: enable tab completion in your PowerShell profile (`$PROFILE):"
+    Write-Host "  blip --completions powershell | Out-String | Invoke-Expression"
 }
 finally {
     if (Test-Path -LiteralPath $TmpDir) {

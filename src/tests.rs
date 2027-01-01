@@ -7663,3 +7663,181 @@ fn test_compare_modal_rendered_matrix_and_interactions() {
     assert_eq!(buf_80[(x_g + 1, y_cur)].bg, nc.select_bg);
     assert_eq!(buf_80[(x_g + 1, y_cur)].fg, nc.select_fg);
 }
+
+#[test]
+fn test_shell_completions_and_offline_dynamic_candidates() {
+    use crate::completions::{generate_completions, run_complete, CompletionShell};
+    use crate::config::{ConfigData, CustomServerEntry};
+    use crate::history::{DelayMetrics, HistoryStore};
+
+    // 1. All 4 shells generate cleanly, include key flags, wire dynamic hooks,
+    //    and never leak the hidden internal `--complete` option as a completion flag.
+    let bash = generate_completions(CompletionShell::Bash);
+    assert!(
+        bash.contains("--compare") && bash.contains("--completions") && bash.contains("--theme")
+    );
+    assert!(bash.contains("_blip_with_dynamic"));
+    assert!(bash.contains("complete -F _blip_with_dynamic"));
+    assert!(!bash
+        .lines()
+        .any(|l| l.contains("opts=") && l.contains(" --complete ")));
+    assert!(!bash.contains("\n                --complete)"));
+
+    let zsh = generate_completions(CompletionShell::Zsh);
+    assert!(zsh.contains("#compdef blip"));
+    assert!(zsh.contains("_blip_complete_server"));
+    assert!(zsh.contains("_blip_complete_country"));
+    assert!(zsh.contains("_blip_complete_run"));
+    assert!(zsh.contains("_blip_complete_run_id"));
+    assert!(zsh.contains("_blip_complete_custom_server"));
+    assert!(zsh.contains("_blip_complete_pinned_server"));
+    assert!(!zsh.contains("'--complete="));
+
+    let fish = generate_completions(CompletionShell::Fish);
+    assert!(fish.contains("complete -c blip"));
+    assert!(fish.contains("(blip --complete server-desc 2>/dev/null)"));
+    assert!(fish.contains("(blip --complete country-desc 2>/dev/null)"));
+    assert!(fish.contains("(blip --complete run-desc 2>/dev/null)"));
+    assert!(fish.contains("(blip --complete run-id-desc 2>/dev/null)"));
+    assert!(fish.contains("(blip --complete custom-server-desc 2>/dev/null)"));
+    assert!(fish.contains("(blip --complete pinned-server-desc 2>/dev/null)"));
+    assert!(!fish.contains(" -l complete "));
+
+    let ps = generate_completions(CompletionShell::Powershell);
+    assert!(ps.contains("Register-ArgumentCompleter"));
+    assert!(ps.contains("$dynKind"));
+    assert!(ps.contains("& blip --complete $dynKind"));
+    assert!(!ps.contains("'--complete'"));
+
+    // 2. Offline dynamic completion never creates a missing SQLite DB file.
+    let dir = tempfile::tempdir().unwrap();
+    let missing_db = dir.path().join("does_not_exist.db");
+    let cfg_empty = ConfigData::default();
+    let missing_runs = run_complete("run", &missing_db, &cfg_empty);
+    assert!(
+        !missing_db.exists(),
+        "--complete must never create missing DB"
+    );
+    assert!(missing_runs.contains("latest\n") && missing_runs.contains("prev\n"));
+    assert!(run_complete("run-id", &missing_db, &cfg_empty).is_empty());
+    assert!(run_complete("pinned-server", &missing_db, &cfg_empty).is_empty());
+
+    // 3. Populated DB + custom config entries produce accurate plain, Fish tab-desc, and Zsh colon outputs.
+    let db_path = dir.path().join("comp.db");
+    let store = HistoryStore::open(&db_path).unwrap();
+    store
+        .save_with_metrics(
+            12.0,
+            450.0,
+            210.0,
+            "SecretISP",
+            "SecretCity",
+            "198.51.100.77",
+            "Wi-Fi (en0)",
+            "",
+            50.0,
+            25.0,
+            "BOM",
+            "cloudflare",
+            &DelayMetrics {
+                note: Some("after SQM: tune".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store
+        .set_pref("pinned_servers", "cloudflare,home-nas")
+        .unwrap();
+
+    let cfg = ConfigData {
+        servers: vec![CustomServerEntry {
+            id: None, // auto-slugified from name -> "home-nas"
+            name: "Home NAS".to_string(),
+            url: Some("http://192.168.1.50:5210".to_string()),
+            down_url: None,
+            up_url: None,
+            ping_url: None,
+            country: "DE".to_string(),
+            location: None,
+            capacity: Some("10G".to_string()),
+            kind: Some("blip".to_string()),
+            token: None,
+        }],
+        ..Default::default()
+    };
+
+    let srv_plain = run_complete("server", &db_path, &cfg);
+    assert!(srv_plain.contains("cloudflare\n"));
+    assert!(srv_plain.contains("home-nas\n"));
+
+    let srv_desc = run_complete("server-desc", &db_path, &cfg);
+    assert!(srv_desc.contains("home-nas\tHome NAS (DE · 10G)\n"));
+
+    let custom = run_complete("custom-server", &db_path, &cfg);
+    assert_eq!(custom.trim(), "home-nas");
+
+    let pinned = run_complete("pinned-server", &db_path, &cfg);
+    assert!(pinned.contains("cloudflare\n") && pinned.contains("home-nas\n"));
+
+    let countries = run_complete("country-desc", &db_path, &cfg);
+    assert!(countries.contains("DE\t"));
+
+    let runs_desc = run_complete("run-desc", &db_path, &cfg);
+    assert!(runs_desc.contains("latest\tMost recent saved run\n"));
+    assert!(runs_desc.contains("prev\tPrevious saved run\n"));
+    assert!(
+        runs_desc.contains("1\t")
+            && runs_desc.contains("450/210 Mbps")
+            && runs_desc.contains("after SQM: tune")
+    );
+    // Privacy safety: completion hints must never include ISP or public IP
+    assert!(!runs_desc.contains("SecretISP") && !runs_desc.contains("198.51.100.77"));
+
+    let run_ids = run_complete("run-id", &db_path, &cfg);
+    assert_eq!(run_ids.trim(), "1");
+    assert!(!run_ids.contains("latest"));
+
+    // Unknown kind returns empty cleanly
+    assert!(run_complete("unknown-kind", &db_path, &cfg).is_empty());
+
+    // Security: shell metacharacters / command substitution in server IDs must be rejected,
+    // and control/ANSI sequences in descriptions must be stripped.
+    let nasty_cfg = ConfigData {
+        servers: vec![
+            CustomServerEntry {
+                id: Some("$(touch /tmp/pwned)".to_string()),
+                name: "Bad ID".to_string(),
+                url: Some("http://127.0.0.1:5210".to_string()),
+                down_url: None,
+                up_url: None,
+                ping_url: None,
+                country: "DE".to_string(),
+                location: None,
+                capacity: None,
+                kind: Some("blip".to_string()),
+                token: None,
+            },
+            CustomServerEntry {
+                id: Some("safe-node_1".to_string()),
+                name: "Clean\x1b[31m\tNode\nLine".to_string(),
+                url: Some("http://127.0.0.1:5210".to_string()),
+                down_url: None,
+                up_url: None,
+                ping_url: None,
+                country: "DE".to_string(),
+                location: None,
+                capacity: None,
+                kind: Some("blip".to_string()),
+                token: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let safe_custom = run_complete("custom-server-desc", &db_path, &nasty_cfg);
+    assert!(!safe_custom.contains("touch"));
+    assert!(!safe_custom.contains("$("));
+    assert!(!safe_custom.contains('\x1b'));
+    assert!(safe_custom.contains("safe-node_1\tClean Node Line\n"));
+    // Bash script must not use `compgen -W` (which evaluates shell expansion on candidates)
+    assert!(!bash.contains("compgen -W \"${vals}\""));
+}

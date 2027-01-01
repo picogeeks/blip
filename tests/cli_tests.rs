@@ -212,6 +212,52 @@ fn test_cli_subprocess_modes() {
     let srvs: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(srvs["count"].as_u64().unwrap() >= 1);
 
+    // Shell completion generation across all 4 shells + offline --complete callback
+    for (sh, needle) in [
+        ("bash", "_blip_with_dynamic"),
+        ("zsh", "#compdef blip"),
+        ("fish", "complete -c blip"),
+        ("powershell", "Register-ArgumentCompleter"),
+    ] {
+        let out = std::process::Command::new(bin)
+            .args(["--completions", sh])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "--completions {sh} failed");
+        let script = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            script.contains(needle),
+            "--completions {sh} missing {needle}"
+        );
+    }
+    let out = std::process::Command::new(bin)
+        .env("BLIP_HOME", &blip_home)
+        .args(["--complete", "server"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let srv_comp = String::from_utf8_lossy(&out.stdout);
+    assert!(srv_comp.contains("cloudflare\n") && srv_comp.contains("hetzner-nbg1\n"));
+
+    let out = std::process::Command::new(bin)
+        .env("BLIP_HOME", &blip_home)
+        .args(["--complete", "country"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("DE\n"));
+
+    let out = std::process::Command::new(bin)
+        .args(["--complete", "run", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let run_comp = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        run_comp.contains("latest\n") && run_comp.contains("prev\n") && run_comp.contains("1\n")
+    );
+
     let out = std::process::Command::new(bin)
         .arg("--install-desktop")
         .output()

@@ -73,10 +73,12 @@ class BlipSpeedtest < Formula
     resource("manpage").stage do
       man1.install "blip.1"
     end
+    generate_completions_from_executable(bin/"blip", "--completions")
   end
 
   test do
     assert_match "blip", shell_output("#{bin}/blip --version")
+    assert_match "_blip", shell_output("#{bin}/blip --completions bash")
     system "#{bin}/blip", "--doctor", "--offline", "--no-color"
   end
 end

@@ -1919,6 +1919,11 @@ const HELP_CLI_ROWS: &[HelpRowSpec] = &[
         keywords: "tls ssl corporate proxy certificate",
     },
     HelpRowSpec {
+        col1: "blip --completions",
+        col2: "Print bash/zsh/fish/powershell tab-completion script",
+        keywords: "completions autocomplete tab bash zsh fish powershell shell",
+    },
+    HelpRowSpec {
         col1: "blip --changelog",
         col2: "Print bundled release changelog (--check-update for latest)",
         keywords: "release notes version update",

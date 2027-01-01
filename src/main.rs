@@ -1,6 +1,7 @@
 mod bufferbloat;
 mod cli;
 mod compare;
+mod completions;
 mod config;
 mod constants;
 mod doctor;
@@ -23,6 +24,7 @@ use crate::cli::{
     run_cli_server_remove, run_cli_test, run_install_desktop, run_uninstall_desktop, CliArgs,
     OutputFormat, ServerSortArg,
 };
+use crate::completions::{generate_completions, run_complete};
 use crate::config::{load_config, resolve_settings, CliOverrides, SERVER_TOKEN_ENV, THEME_ENV};
 use crate::constants::{set_unicode, size_preset_for_mb};
 use crate::doctor::run_doctor;
@@ -46,7 +48,29 @@ fn main() {
     let args = CliArgs::parse();
 
     if args.man {
-        print!("{}", render_man_page());
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), render_man_page().as_bytes());
+        std::process::exit(0);
+    }
+
+    if let Some(shell) = args.completions {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stdout(),
+            generate_completions(shell).as_bytes(),
+        );
+        std::process::exit(0);
+    }
+
+    if let Some(ref kind) = args.complete {
+        let (config, _) = load_config(None);
+        let db_path = args
+            .db
+            .clone()
+            .or_else(|| config.db.as_deref().map(std::path::PathBuf::from))
+            .unwrap_or_else(crate::config::default_db_path);
+        let _ = std::io::Write::write_all(
+            &mut std::io::stdout(),
+            run_complete(kind, &db_path, &config).as_bytes(),
+        );
         std::process::exit(0);
     }
 
