@@ -14,7 +14,7 @@ All notable changes to `blip` — including pre-releases — are documented in t
 - **Multi-instance auto-refresh:** Open TUI sessions automatically sync when another `blip` window or CLI run updates history.
 - **Corporate TLS support:** Native OS CA trust store plus `--ca-cert` for private PEM bundles.
 - **Friendly `[U]` release notes, Rendered Markdown export & `[?]` tab filter:** Clean Highlights view in `[U]` with `[D]` Details toggle, visual rendered tables on the `[E]` Export Markdown tab with `[R]` Raw toggle, and `/` in-place fuzzy filtering in the refreshed `[?]` Help & Guide modal.
-- **Contributor shout-out:** Thanks `@vinzify` for fixing unsaved note handling on SQLite errors or deleted runs (#69)!
+- **Community shout-outs:** Thanks `@vinzify` for fixing unsaved note handling on SQLite errors or deleted runs (#69), `@Mshmaitelly` for suggesting run notes (#62), and `@Dragonsong3k` for requesting dual-stack IPv4 reporting (#52)!
 
 ### Added
 - **Spotlight Universal Search & Command Palette ([#77](https://github.com/picogeeks/blip/issues/77)):**
@@ -56,17 +56,24 @@ All notable changes to `blip` — including pre-releases — are documented in t
   - Upgraded the idle top-right box to default to **`LINK HEALTH · #<id>`** (selected run's `blip Score`, loss, loaded bloat / `p95`, and steady-state min–max speed range, synced live to filtered `HISTORY` selection), with **`[T]`** cycling **`Health` → `Latency (P/J)` → `Speed (↓/↑)`** (persisted in SQLite `preferences`; also lets you peek at historical `Latency` / `Speed` mid-test).
   - Added honest steady-state `500 ms` post-warmup speed bounds (`down_min_mbps`, `down_max_mbps`, `up_min_mbps`, `up_max_mbps`, computed from `500 ms` download slice buckets and `>= 500 ms` server-confirmed `HTTP 200 OK` upload ACK windows), persisted via idempotent SQLite migrations and surfaced inline in `[Enter]` Run Details, `LINK HEALTH`, pretty `--cli` `BLIP SUMMARY`, `--cli --json`, `--cli --csv`, `--history --json`, and CSV/JSON exports.
   - Persisted per-direction stream counts (`download_stream_count`, `upload_stream_count`) via idempotent SQLite migrations, rendered as a dedicated `Streams` row (`↓ N  ↑ M`) in `[Enter]` Run Details and pretty `--cli` `BLIP SUMMARY`, and included in `--cli --csv`, `--history --json`, and CSV/JSON exports (while preserving existing `down_streams` / `up_streams` keys in `--cli --json` for backwards compatibility).
-- **Run Notes / Comments with Full TUI, CLI & Export Parity ([#62](https://github.com/picogeeks/blip/issues/62)):**
+- **Run Notes / Comments with Full TUI, CLI & Export Parity ([#62](https://github.com/picogeeks/blip/issues/62), suggested by `@Mshmaitelly`):**
   - Added an idempotent SQLite `note` column migration (`src/history.rs`) with terminal-escape sanitization, whitespace normalization, and a 240-character cap, plus `HistoryStore::update_note`.
   - Added `--note <TEXT>` (alias `--comment`) to annotate new runs across `--cli`, `--bufferbloat`, `--json`, `--csv`, `--simple`, and TUI launch (queued for the first saved run), and `--edit-note <ID> [--note <TEXT>]` to update or clear notes on existing runs (supports `--json`).
   - Rebound **`[N]`** to open the `NOTE FOR RUN #<ID>` modal (`Enter` Save, `Ctrl+U` Clear, `Esc` Cancel) from both the main `HISTORY` table and `[Enter]` Run Details, and moved **Glyph Mode** (`Unicode` / `Nerd Font` / `ASCII`) to **`[Y]`**.
   - Added a responsive left-gutter `✎` (`+` in ASCII) note indicator on noted `HISTORY` rows (`▸ ✎  10` on normal/wide terminals, tightening cleanly to `▸✎ 10` at `80`–`83` cols), `✎ "<note>"` first in the bottom `Selected:` preview bar, a dedicated full-width `Note` band + `[N] Note` footer in Run Details, plain-text and `@note:<query>` / `@note:*` scoped filtering (with `Tab` autocomplete), automatic `Note` columns in `--history` and Markdown exports when notes are present, `"note"` in JSON, and CSV formula-neutralized `note` columns. User-written notes stay visible in Privacy Mode for annotated screenshots and shared exports.
-- **Dual-Stack Public IPv4 & IPv6 Reporting ([#52](https://github.com/picogeeks/blip/issues/52)):**
+- **Dual-Stack Public IPv4 & IPv6 Reporting ([#52](https://github.com/picogeeks/blip/issues/52), suggested by `@Dragonsong3k`):**
   - Automatically detects and persists both **Public IPv4** and **Public IPv6** on dual-stack networks regardless of the active test server: records the primary IP from metadata, performs a zero-packet kernel route check for the complementary IP family, and probes Cloudflare's IP-literal trace endpoint (`1.1.1.1/cdn-cgi/trace` or `[2606:4700:4700::1111]/cdn-cgi/trace`, falling back to `api4.ipify.org` / `api6.ipify.org`, `1.5s` timeout). Skips all external probes on Loopback, Private LAN, and Tailscale `blip --serve` targets.
   - Added compact responsive dual-stack formatting in the 4-line TUI `EDGE & ROUTE` panel (`IPv4 • IPv6` on wide terminals, `IPv4 (+IPv6)` on narrow `80`-col terminals), full `Public IPv4` + `Public IPv6` rows in `[Enter]` Run Details and pretty `--cli`, idempotent SQLite `ip_v6` column migration (`src/history.rs`), `"ipv4"` / `"ipv6"` fields in `--cli --json`, `--history --json`, `--export`, and `--cli --csv`, and full Privacy Mode redaction across every surface.
 - **Multi-Gigabit Stage 2 `iperf3` Verification, `netem` Preflight & Ledger Transparency ([#53](https://github.com/picogeeks/blip/issues/53)):**
   - Upgraded `blip-bench/stage2_netem.py` to serve HTTP/1.1 inside the `blip_srv` network namespace via native `blip --serve --cli --no-auth`, added the `kernel-2500m-20ms-fqcodel` (`2.5 Gbps` / `20 ms` RTT / `fq_codel`, `16 MB` TCP buffers, `netem limit 20000`) profile validated against `iperf3 -P 16` with an explicit zero-inflation guard, and added a clean `CAP_NET_ADMIN` / `ip netns` / `sch_htb` / `sch_fq_codel` / `sch_netem` preflight check (`--preflight-only`) with actionable error messages on restricted containers or WSL2.
   - Emitted per-phase active and steady-state durations (`down_elapsed_s`, `up_elapsed_s`, `down_steady_secs`, `up_steady_secs`) under `timings` in `blip --cli --json` and persisted `down_mb`, `up_mb`, per-phase durations, and `same_runner_baseline` A/B comparison metadata in `blip-bench/stage3_field.py` / `publish_ci_ledger.py` -> `benchmarks/public/releases.json` & `docs/benchmarks/index.html`.
+
+### Contributions
+- [`@vinzify`](https://github.com/vinzify): Keep unsaved run notes open when SQLite save fails or the run was deleted ([#69](https://github.com/picogeeks/blip/pull/69))
+
+### Issues
+- [`@Mshmaitelly`](https://github.com/Mshmaitelly): Run notes / comment field for speed and bufferbloat tests ([#62](https://github.com/picogeeks/blip/issues/62))
+- [`@Dragonsong3k`](https://github.com/Dragonsong3k): Dual-stack public IPv4 reporting alongside IPv6 ([#52](https://github.com/picogeeks/blip/issues/52))
 
 ## [v0.11.1] - 2026-12-26
 
@@ -123,19 +130,19 @@ All notable changes to `blip` — including pre-releases — are documented in t
 ### Added
 - **Bufferbloat Soak Mode (`[B]` / `--bufferbloat`) & `blip Score` (`A+`–`F`):** Waveform-aligned grading on loaded latency delta (`+Δ ms`) with `p95` tail-spike alerts, local gateway probing (`Likely local`, `Likely upstream`, `Mixed`, `Clean`), and transparent App Readiness ratings (`Web/4K`, `Calls`, `Gaming`, `SSH/RDP`).
 - **Export & Privacy Redaction (`[E]` / `--export` / `--history --csv|--md`):** Export selected, visible, or all runs to CSV, JSON, or Markdown with atomic writes, clipboard copy, and standardized privacy masking (`null` in JSON, blank in CSV, `` `******` `` in Markdown).
-- **Upgraded `HISTORY` Browser:** Responsive columns, live in-memory test row with failed-state feedback, `[o]`/`[O]` sorting, `[f]`/`[/]`/`[Ctrl+F]` filtering with `@field:value` autocomplete (`@type:bloat`/`normal`) and `#id` jump.
+- **Upgraded `HISTORY` Browser:** Responsive columns expanding on wide terminals ([#37](https://github.com/picogeeks/blip/issues/37), feedback from `@Mshmaitelly`), live in-memory test row with failed-state feedback, `[o]`/`[O]` sorting, `[f]`/`[/]`/`[Ctrl+F]` filtering with `@field:value` autocomplete (`@type:bloat`/`normal`) and `#id` jump.
 - **Themes, Glyphs, & Help Overhaul:** 10 built-in themes (`[C]`), `[N]` glyph modes (`Unicode` / `Nerd Font` / `ASCII`), `[W]` text weight (`Crisp` / `Soft` / `Light`), and tabbed `[?]` Help & Guide (`Keys`, `Metrics`, `Tips & CLI`).
 - **In-App Release Notes & Changelog (`[U]` / `--check-update --open` / `--changelog`):** View release notes directly in the update modal or CLI and open the GitHub Release page in one keypress.
 
 ### Fixed & Improved
 - **Core Engine Accuracy & Reliability:**
-  - Warm HTTP/1.1 keep-alive reuse for idle warmup + 10 latency probes and Cloudflare `Server-Timing` (`cfRequestDuration`) subtraction on idle and loaded RTTs.
+  - Warm HTTP/1.1 keep-alive reuse for idle warmup + 10 latency probes and Cloudflare `Server-Timing` (`cfRequestDuration`) subtraction on idle and loaded RTTs (inspired by [#17](https://github.com/picogeeks/blip/pull/17), thanks `@james-stacklabs`).
   - Exact throughput timing snapshotted before worker teardown grace wait, incompressible upload payloads, throughput-scaled POST chunks (`512 KB`–`16 MB`), wire-drain stream scaling, and slow-start exclusion on early-capped multi-gigabit downloads.
   - Automatic HTTP packet-loss fallback when ICMP is 100% blocked, locale-agnostic Windows `ping` parsing, cancellable `LC_ALL=C` Unix `ping` (`20`/`25` probes), and lowest-metric Linux route selection.
   - `5s` loaded latency probe timeout with timeout tracking, Hyndman & Fan Type 7 linear-interpolated `p95`, true even-length medians, directional/mixed gateway diagnosis, and persisted/displayed loaded jitter.
 - **Change Server Reliability:** Fixed Hetzner `StaticHttp` nodes (rate-limit-free `/` ping, `/1GB.bin` plain streaming download avoiding `416`/`429`, `speed.cloudflare.com/__up` upload with 64 KB `postman-echo.com` fallback), removed rate-limited `ovh-rbx`, fixed TUI server display race on startup and switching back to Cloudflare, persisted actual fallback `server_id`, and expanded country detection.
 - **Cross-Platform Update Channels & CLI Polish:** Fixed Windows path detection and PowerShell upgrade command (`install.ps1`), added symlink canonicalization for Homebrew, added `pip` (virtualenv-safe), `uv`, `pnpm`, and `scoop` install channel detection, guarded headless Linux browser opens, and enclosed all `BLIP SUMMARY` rows inside auto-sized rounded borders.
-- **Standalone Installer Hardening & Multi-Shell `PATH` Setup (`install.sh` / `install.ps1`):** Automatically and idempotently configures `PATH` across `bash`, `zsh`, `fish` (`conf.d/blip.fish`), and POSIX `sh` with `--no-modify-path` / `BLIP_NO_MODIFY_PATH` opt-out and clean `--uninstall` reversal ([#33](https://github.com/picogeeks/blip/issues/33)), plus single-quoted dotfile guards, atomic in-use binary upgrades, and hardened `wget`/TLS 1.2/`SHA256SUMS` verification.
+- **Standalone Installer Hardening & Multi-Shell `PATH` Setup (`install.sh` / `install.ps1`):** Automatically and idempotently configures `PATH` across `bash`, `zsh`, `fish` (`conf.d/blip.fish`), and POSIX `sh` with `--no-modify-path` / `BLIP_NO_MODIFY_PATH` opt-out and clean `--uninstall` reversal ([#33](https://github.com/picogeeks/blip/issues/33), reported by `@UncleSpellbinder`), plus single-quoted dotfile guards, atomic in-use binary upgrades, and hardened `wget`/TLS 1.2/`SHA256SUMS` verification.
 - **Storage, Export, & Input Reliability:**
   - Owner-only local state permissions (`0700` on `~/.blip/`, `0600` on `history.db`, `update.json`, and `servers.json` on Unix), unique `create_new` atomic temp files, and a `5s` SQLite busy timeout for safer concurrent CLI/TUI runs.
   - Validated public LibreSpeed catalog endpoints, ping/gateway targets, and release URLs; bounded HTTP response reads; direct OS link and folder launchers; sanitized external metadata and release notes; spreadsheet-safe CSV formatting; and complete `--privacy` redaction of gateway IP and database paths in JSON output.
@@ -144,6 +151,13 @@ All notable changes to `blip` — including pre-releases — are documented in t
   - Added a Privacy Mode-aware delete confirmation modal on `[D]` (`Y`/`Enter` confirm, `N`/`Esc` cancel) to prevent accidental history removal.
   - Added a subtle fixed-width sweeping status ellipsis (`480 ms`/step), startup network profile detection indicator, and `warn` amber status coloring while cancelling tests.
   - Required a routable IPv4 address for active split-tunnel VPN detection across Linux, macOS, and Windows (preventing false positives from idle/logged-out Tailscale Wintun adapters) and fixed ASCII privacy masking (`***`) for VPN labels under `--no-unicode`.
+
+### Contributions
+- [`@james-stacklabs`](https://github.com/james-stacklabs): Proposed Cloudflare `Server-Timing` RTT subtraction and chunked uploads ([#17](https://github.com/picogeeks/blip/pull/17))
+
+### Issues
+- [`@UncleSpellbinder`](https://github.com/UncleSpellbinder): Reported `blip` not on `PATH` after `install.sh`, prompting automatic multi-shell `PATH` setup ([#33](https://github.com/picogeeks/blip/issues/33))
+- [`@Mshmaitelly`](https://github.com/Mshmaitelly): Requested responsive `HISTORY` column expansion on wide terminals ([#37](https://github.com/picogeeks/blip/issues/37))
 
 ## [v0.9.0] - 2026-12-22
 
@@ -174,8 +188,11 @@ All notable changes to `blip` — including pre-releases — are documented in t
 ## [v0.8.1] - 2026-12-21
 
 ### Fixed
-- Fixed Homebrew formula binary permissions (`chmod 0755`) and shipped static pre-rendered `blip.1` man pages in release archives ([#26](https://github.com/picogeeks/blip/pull/26)).
+- Fixed Homebrew formula binary permissions (`chmod 0755`) and shipped static pre-rendered `blip.1` man pages in release archives ([#26](https://github.com/picogeeks/blip/pull/26), reported in [#25](https://github.com/picogeeks/blip/pull/25) by `@VasylRomanets`).
 - Updated Quick Start documentation and demo GIFs for macOS, Linux, and Windows installers.
+
+### Contributions
+- [`@VasylRomanets`](https://github.com/VasylRomanets): Reported and proposed `chmod 0755` executable permission fix for the Homebrew formula binary ([#25](https://github.com/picogeeks/blip/pull/25))
 
 ## [v0.8.0] - 2026-12-20
 
@@ -210,8 +227,14 @@ All notable changes to `blip` — including pre-releases — are documented in t
 ## [v0.7.4] - 2026-12-19
 
 ### Fixed
-- Switched HTTP transfer timeouts to idle read/write timeouts so slower links can complete tests cleanly ([#15](https://github.com/picogeeks/blip/pull/15), thanks `@evert-arias`).
+- Switched HTTP transfer timeouts to idle read/write timeouts so slower links can complete tests cleanly ([#14](https://github.com/picogeeks/blip/issues/14), [#15](https://github.com/picogeeks/blip/pull/15), thanks `@evert-arias`).
 - Expanded package manager installation documentation in `README.md`.
+
+### Contributions
+- [`@evert-arias`](https://github.com/evert-arias): Switched HTTP transfer timeouts to idle read/write timeouts for slower connections ([#15](https://github.com/picogeeks/blip/pull/15))
+
+### Issues
+- [`@evert-arias`](https://github.com/evert-arias): Reported speed test timeout failures on slow connections ([#14](https://github.com/picogeeks/blip/issues/14))
 
 ## [v0.7.3] - 2026-12-19
 
@@ -231,12 +254,15 @@ All notable changes to `blip` — including pre-releases — are documented in t
 ## [v0.7.0] - 2026-12-18
 
 ### Added
-- **Multi-Server & Country Selection:** Added built-in nodes, cached LibreSpeed catalog, `[G]` server picker modal, `--server`, `--country`, and `--list-servers`.
+- **Multi-Server & Country Selection:** Added built-in nodes, cached LibreSpeed catalog, `[G]` server picker modal, `--server`, `--country`, and `--list-servers` (requested in [#13](https://github.com/picogeeks/blip/issues/13) by `@Utaku08`).
 - **Compact `80×24` Terminal Support:** Lowered minimum terminal guard to `80×24` with a `btop`-style undersized warning screen.
-- **Linux Desktop Integration:** Added custom SVG icon and `--install-desktop` / `--uninstall-desktop` `.desktop` launcher support.
+- **Linux Desktop Integration:** Added custom SVG icon and `--install-desktop` / `--uninstall-desktop` `.desktop` launcher support (suggested in [#13](https://github.com/picogeeks/blip/issues/13) by `@Utaku08`).
 
 ### Fixed
 - Reserved equalizer column width in the TUI header to prevent horizontal layout shifts during tests.
+
+### Issues
+- [`@Utaku08`](https://github.com/Utaku08): Requested multi-server / country selection and Linux `.desktop` application menu entry ([#13](https://github.com/picogeeks/blip/issues/13))
 
 ## [v0.6.3] - 2026-12-17
 
@@ -340,3 +366,24 @@ All notable changes to `blip` — including pre-releases — are documented in t
 
 ### Added
 - Initial release candidate with interactive terminal dashboard, ANSI Shadow logo, CLI mode (`--run`, `--history`, `--version`, `--help`), VHS demo GIFs, MIT license, and automated release pipeline.
+
+## Contributors
+
+Thanks to everyone who has helped shape `blip` through pull requests, bug reports, testing, and feature ideas.
+
+### Pull Requests
+- [`@evert-arias`](https://github.com/evert-arias) ([#15](https://github.com/picogeeks/blip/pull/15))
+- [`@james-stacklabs`](https://github.com/james-stacklabs) ([#17](https://github.com/picogeeks/blip/pull/17))
+- [`@VasylRomanets`](https://github.com/VasylRomanets) ([#25](https://github.com/picogeeks/blip/pull/25))
+- [`@vinzify`](https://github.com/vinzify) ([#69](https://github.com/picogeeks/blip/pull/69), [#83](https://github.com/picogeeks/blip/pull/83))
+
+### Issues & Feedback
+- [`@Utaku08`](https://github.com/Utaku08) ([#13](https://github.com/picogeeks/blip/issues/13))
+- [`@evert-arias`](https://github.com/evert-arias) ([#14](https://github.com/picogeeks/blip/issues/14))
+- [`@RVC2020`](https://github.com/RVC2020) ([#23](https://github.com/picogeeks/blip/issues/23))
+- [`@UncleSpellbinder`](https://github.com/UncleSpellbinder) ([#33](https://github.com/picogeeks/blip/issues/33), [#36](https://github.com/picogeeks/blip/issues/36))
+- [`@Mshmaitelly`](https://github.com/Mshmaitelly) ([#37](https://github.com/picogeeks/blip/issues/37), [#62](https://github.com/picogeeks/blip/issues/62))
+- [`@hjelev`](https://github.com/hjelev) ([#46](https://github.com/picogeeks/blip/issues/46))
+- [`@Dragonsong3k`](https://github.com/Dragonsong3k) ([#52](https://github.com/picogeeks/blip/issues/52))
+- [`@kyoto-aircon`](https://github.com/kyoto-aircon) ([#82](https://github.com/picogeeks/blip/issues/82))
+- [`@vinzify`](https://github.com/vinzify) ([#86](https://github.com/picogeeks/blip/issues/86))

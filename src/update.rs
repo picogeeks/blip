@@ -43,6 +43,9 @@ pub fn extract_changelog_section(changelog: &str, version_or_tag: &str) -> Optio
     let mut capturing = false;
     let mut lines: Vec<&str> = Vec::new();
     for line in changelog.lines() {
+        if capturing && line.starts_with("## ") {
+            break;
+        }
         if let Some(rest) = line.strip_prefix("## [") {
             if capturing {
                 break;
