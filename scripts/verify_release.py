@@ -596,6 +596,7 @@ class Verifier:
 
         if os.name != "nt":
             self.run_installer_suite()
+            self.run_packaging_suite()
 
     def run_installer_suite(self) -> None:
         install_sh = REPO_ROOT / "install.sh"
@@ -1317,6 +1318,96 @@ class Verifier:
                 and res_mcs.returncode != 0
                 and not (home_mac_badcs / ".local" / "bin" / "blip").exists(),
                 res_mb.stdout or res_mcs.stderr,
+            )
+
+    def run_packaging_suite(self) -> None:
+        scoop_script = REPO_ROOT / "packaging" / "scoop" / "render_manifest.sh"
+        if not scoop_script.exists():
+            return
+        print("\n=== 4b. Packaging Renderers (Scoop Manifest) ===")
+        syn = subprocess.run(
+            ["bash", "-n", str(scoop_script)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.check("packaging/scoop/render_manifest.sh passes bash -n", syn.returncode == 0, syn.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="blip-scoop-verify-") as tmp:
+            root = Path(tmp)
+            upper_sha = "A" * 64
+            lower_sha = "a" * 64
+            sums = root / "SHA256SUMS"
+            sums.write_text(
+                f"{'b' * 64}  blip-linux-x86_64\n"
+                f"{upper_sha}  *blip-windows-x86_64.exe\n",
+                encoding="utf-8",
+            )
+            out_json = root / "nested" / "blip.json"
+            res = subprocess.run(
+                ["bash", str(scoop_script), "v0.13.0", str(sums), str(out_json)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            manifest: dict[str, Any] = {}
+            parse_ok = False
+            if res.returncode == 0 and out_json.is_file():
+                try:
+                    manifest = json.loads(out_json.read_text(encoding="utf-8"))
+                    parse_ok = True
+                except json.JSONDecodeError:
+                    parse_ok = False
+            arch64 = (manifest.get("architecture") or {}).get("64bit") or {}
+            auto = manifest.get("autoupdate") or {}
+            auto_url = ((auto.get("architecture") or {}).get("64bit") or {}).get("url")
+            auto_hash = auto.get("hash") or {}
+            regex_str = str(auto_hash.get("regex") or "")
+            py_pat = regex_str.replace("$sha256", "([0-9a-fA-F]{64})")
+            regex_matches = bool(
+                py_pat
+                and re.search(py_pat, f"{lower_sha}  blip-windows-x86_64.exe")
+                and re.search(py_pat, f"{upper_sha}  *blip-windows-x86_64.exe")
+            )
+            notes = manifest.get("notes") or []
+            self.check(
+                "render_manifest.sh emits valid Scoop JSON with normalized hash, autoupdate regex, and PS completion notes",
+                res.returncode == 0
+                and parse_ok
+                and manifest.get("version") == "0.13.0"
+                and manifest.get("license") == "MIT"
+                and manifest.get("bin") == "blip.exe"
+                and arch64.get("url") == "https://github.com/picogeeks/blip/releases/download/v0.13.0/blip-windows-x86_64.exe#/blip.exe"
+                and arch64.get("hash") == lower_sha
+                and (manifest.get("checkver") or {}).get("github") == "https://github.com/picogeeks/blip"
+                and auto_url == "https://github.com/picogeeks/blip/releases/download/v$version/blip-windows-x86_64.exe#/blip.exe"
+                and auto_hash.get("url") == "$baseurl/SHA256SUMS"
+                and regex_matches
+                and any("--completions powershell" in str(n) for n in notes),
+                res.stderr or json.dumps(manifest),
+            )
+
+            # Negative checks: missing asset and malformed hash must fail
+            missing_sums = root / "SHA256SUMS.missing"
+            missing_sums.write_text(f"{'b' * 64}  blip-linux-x86_64\n", encoding="utf-8")
+            res_miss = subprocess.run(
+                ["bash", str(scoop_script), "v0.13.0", str(missing_sums), str(root / "miss.json")],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            bad_sums = root / "SHA256SUMS.bad"
+            bad_sums.write_text("not-a-sha256  blip-windows-x86_64.exe\n", encoding="utf-8")
+            res_bad = subprocess.run(
+                ["bash", str(scoop_script), "v0.13.0", str(bad_sums), str(root / "bad.json")],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.check(
+                "render_manifest.sh rejects missing Windows checksum and malformed SHA-256",
+                res_miss.returncode != 0 and res_bad.returncode != 0,
+                f"miss={res_miss.returncode}, bad={res_bad.returncode}",
             )
 
     def run_live_suite(self) -> None:
