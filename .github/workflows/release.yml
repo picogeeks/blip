@@ -23,7 +23,7 @@ jobs:
             asset: blip-linux-aarch64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }},${{ matrix.wheel_target }}
@@ -53,7 +53,7 @@ jobs:
           mkdir -p dist
           cp target/${{ matrix.target }}/release/blip dist/${{ matrix.asset }}
           chmod +x dist/${{ matrix.asset }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -66,7 +66,7 @@ jobs:
           args: --release --out dist-wheels
       - name: Upload wheel
         if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.wheel_target }}
           path: dist-wheels/*.whl
@@ -74,7 +74,7 @@ jobs:
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -102,7 +102,7 @@ jobs:
           cp target/aarch64-apple-darwin/release/blip dist/blip-macos-arm64
           cp target/x86_64-apple-darwin/release/blip dist/blip-macos-x86_64
           chmod +x dist/blip-macos-arm64 dist/blip-macos-x86_64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: blip-macos
           path: dist/blip-macos-*
@@ -120,7 +120,7 @@ jobs:
           args: --release --out dist-wheels
       - name: Upload wheels
         if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-macos
           path: dist-wheels/*.whl
@@ -129,13 +129,13 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: --out ${{ runner.temp }}/dist-wheels
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-sdist
           path: ${{ runner.temp }}/dist-wheels/*.tar.gz
@@ -143,7 +143,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -168,7 +168,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/x86_64-pc-windows-msvc/release/blip.exe dist/blip-windows-x86_64.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: blip-windows
           path: dist/blip-windows-x86_64.exe
@@ -179,8 +179,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: blip-*
           path: dist
@@ -193,7 +193,7 @@ jobs:
           cp ../install.sh .
           cp ../install.ps1 .
           ../packaging/homebrew/render_formula.sh "${GITHUB_REF_NAME}" SHA256SUMS blip-speedtest.rb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: homebrew-formula
           path: dist/blip-speedtest.rb
@@ -254,7 +254,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-*
           path: dist
@@ -272,7 +272,7 @@ jobs:
       name: crates-io
       url: https://crates.io/crates/blip-speedtest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Publish to crates.io
@@ -293,12 +293,12 @@ jobs:
       name: npm
       url: https://www.npmjs.com/package/@picogeeks/blip-speedtest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: blip-*
           path: dist
@@ -330,7 +330,7 @@ jobs:
       name: homebrew
       url: https://github.com/picogeeks/homebrew-tap
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: homebrew-formula
           path: formula

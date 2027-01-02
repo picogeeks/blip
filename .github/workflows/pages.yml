@@ -25,7 +25,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Stage Pages site (benchmarks + signed registry)
         run: |
           mkdir -p _site/benchmarks _site/registry
@@ -41,7 +41,7 @@ jobs:
             echo "Seeded Pages registry from checked-in docs/registry baseline"
           fi
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
       - id: deployment

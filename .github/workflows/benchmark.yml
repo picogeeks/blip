@@ -36,7 +36,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build blip (release)
@@ -45,7 +45,7 @@ jobs:
         run: python3 blip-bench/stage1_synthetic.py --assert --json-out /tmp/stage1.json
       - name: Upload Stage 1 report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blip-stage1-synthetic
           path: /tmp/stage1.json
@@ -55,7 +55,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux tc, iperf3, ethtool, and optional irtt
@@ -69,7 +69,7 @@ jobs:
         run: sudo python3 blip-bench/stage2_netem.py --assert --json-out /tmp/stage2.json
       - name: Upload Stage 2 report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blip-stage2-netem
           path: /tmp/stage2.json
@@ -79,7 +79,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -183,7 +183,7 @@ jobs:
 
       - name: Upload CI benchmark & public ledger artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blip-release-benchmark
           path: |
