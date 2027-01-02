@@ -17,7 +17,7 @@ made with ♥ by picogeeks
 
 ## Quick Start
 
-Install with the standalone installer (or see [package managers](#package-managers) for Homebrew, Cargo, npm, and PyPI):
+Install with the standalone installer (or see [package managers](#package-managers) for Homebrew, Scoop, Cargo, npm, and PyPI):
 
 **macOS & Linux**
 
@@ -171,6 +171,13 @@ irm "https://github.com/picogeeks/blip/releases/download/$env:BLIP_VERSION/insta
 
 ```bash
 brew install picogeeks/tap/blip-speedtest
+```
+
+#### Scoop *(Windows)*
+
+```powershell
+scoop bucket add picogeeks https://github.com/picogeeks/scoop-bucket
+scoop install picogeeks/blip
 ```
 
 #### Cargo *(crates.io & git)*
@@ -641,6 +648,7 @@ blip --no-update-check        # Suppress passive notice for one run
 | uv tool | `uv tool upgrade blip-speedtest` |
 | npm | `npm install -g @picogeeks/blip-speedtest@latest` |
 | Homebrew | `brew upgrade blip-speedtest` |
+| Scoop (Windows) | `scoop update blip` |
 | AUR (planned) | `yay -Syu blip-speedtest-bin` |
 
 Env vars: `BLIP_NO_UPDATE_CHECK=1` (disable), `BLIP_UPDATE_INTERVAL=24h` (`30s`, `15m`, `24h`, `7d`, seconds, or `0` to force).

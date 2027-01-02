@@ -185,7 +185,7 @@ jobs:
           pattern: blip-*
           path: dist
           merge-multiple: true
-      - name: Generate SHA256SUMS and Homebrew formula
+      - name: Generate SHA256SUMS, Homebrew formula, and Scoop manifest
         run: |
           cd dist
           sed "s/@VERSION@/${GITHUB_REF_NAME#v}/g" ../man/blip.1 > blip.1
@@ -193,10 +193,15 @@ jobs:
           cp ../install.sh .
           cp ../install.ps1 .
           ../packaging/homebrew/render_formula.sh "${GITHUB_REF_NAME}" SHA256SUMS blip-speedtest.rb
+          ../packaging/scoop/render_manifest.sh "${GITHUB_REF_NAME}" SHA256SUMS blip.json
       - uses: actions/upload-artifact@v7
         with:
           name: homebrew-formula
           path: dist/blip-speedtest.rb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scoop-manifest
+          path: dist/blip.json
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -239,7 +244,7 @@ jobs:
             gh release delete "${GITHUB_REF_NAME}" --yes
           fi
           gh release create "${GITHUB_REF_NAME}" \
-            dist/blip-* dist/blip.1 dist/SHA256SUMS dist/install.sh dist/install.ps1 "${EXTRA_ASSETS[@]}" \
+            dist/blip-* dist/blip.1 dist/blip.json dist/SHA256SUMS dist/install.sh dist/install.ps1 "${EXTRA_ASSETS[@]}" \
             --title "${GITHUB_REF_NAME}" \
             "${NOTES_ARGS[@]}" \
             "${PRERELEASE_ARGS[@]}"
@@ -354,4 +359,38 @@ jobs:
             exit 0
           fi
           git commit -m "blip-speedtest ${GITHUB_REF_NAME}"
+          git push origin HEAD
+
+  update-scoop-bucket:
+    if: ${{ !contains(github.ref_name, '-') }}
+    needs: [publish]
+    runs-on: ubuntu-latest
+    environment:
+      name: scoop
+      url: https://github.com/picogeeks/scoop-bucket
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: scoop-manifest
+          path: manifest
+      - name: Update picogeeks/scoop-bucket
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+        run: |
+          if [ -z "${SCOOP_BUCKET_TOKEN}" ]; then
+            echo "SCOOP_BUCKET_TOKEN is not configured; manifest uploaded as release asset only."
+            exit 0
+          fi
+          git clone "https://x-access-token:${SCOOP_BUCKET_TOKEN}@github.com/picogeeks/scoop-bucket.git" bucket-repo
+          mkdir -p bucket-repo/bucket
+          cp manifest/blip.json bucket-repo/bucket/blip.json
+          cd bucket-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/blip.json
+          if git diff --cached --quiet; then
+            echo "Scoop manifest already up to date."
+            exit 0
+          fi
+          git commit -m "blip ${GITHUB_REF_NAME}"
           git push origin HEAD
