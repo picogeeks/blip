@@ -121,7 +121,7 @@ Detects your OS/CPU, verifies SHA-256, clears macOS quarantine, installs the `bl
 ```bash
 # Custom install directory and a pinned release
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh \
-  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.12.0 bash
+  | BLIP_INSTALL_DIR="$HOME/bin" BLIP_VERSION=v0.13.0 bash
 
 # Preview the detected platform, URLs, and shell PATH targets
 curl -fsSL https://github.com/picogeeks/blip/releases/latest/download/install.sh | bash -s -- --dry-run
@@ -155,7 +155,7 @@ irm https://github.com/picogeeks/blip/releases/latest/download/install.ps1 | iex
 To pin a specific release:
 
 ```powershell
-$env:BLIP_VERSION = "v0.12.0"
+$env:BLIP_VERSION = "v0.13.0"
 irm "https://github.com/picogeeks/blip/releases/download/$env:BLIP_VERSION/install.ps1" | iex
 ```
 
@@ -325,7 +325,7 @@ Upload: 89.12 Mbps
 ```json
 {
   "ok": true,
-  "version": "0.12.0",
+  "version": "0.13.0",
   "methodology_version": "M3",
   "tested_at": "2026-12-25 11:20",
   "privacy_mode": false,

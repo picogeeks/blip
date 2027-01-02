@@ -2,6 +2,46 @@
 
 All notable changes to `blip` — including pre-releases — are documented in this file.
 
+## [v0.13.0] - 2027-01-02
+
+### Highlights
+- **Side-by-side run comparison (`[Space]` / `[X]` / `--compare`):** Pin any run as a baseline with `[Space]` and pick a second run (or press `[X]` for instant compare against the previous run) to diff throughput, loaded latency, bufferbloat, `blip Score`, App Readiness, and environment changes. Also works from the CLI via `blip --compare [A] [B]` with Pretty, `--json`, `--md`, and `--privacy` output.
+- **Shell auto-completion (`--completions bash|zsh|fish|powershell`):** Generated static + offline dynamic tab completion for flags, themes, local server IDs, countries, and saved run IDs, installed automatically by `install.sh` and Homebrew.
+- **Official Windows Scoop bucket:** Install and update `blip` natively on Windows via `scoop bucket add picogeeks ...` and `scoop install picogeeks/blip` (with automated manifest updates on every stable release).
+- **Wide-character / CJK / emoji note wrapping:** Fixed grapheme display-width wrapping in both the `[N]` note editor and `[Enter]` Run Details modal so wide characters never overflow or split mid-character.
+- **Contributor shout-outs:** Thanks to `@vinzify` for fixing wide-grapheme note wrapping (#83) and catching 80-column compare delta clipping (#88), `@RVC2020` for requesting shell completions (#23), and `@kyoto-aircon` for requesting Scoop packaging (#82)!
+
+### Added
+- **Side-by-Side Run Comparison (`src/compare.rs`, [#86](https://github.com/picogeeks/blip/issues/86), [#87](https://github.com/picogeeks/blip/pull/87), [#88](https://github.com/picogeeks/blip/pull/88)):**
+  - Added `--compare [A] [B]` CLI mode supporting numeric run IDs plus `prev` and `latest` aliases (defaulting to `prev` vs `latest`), with Pretty, `--json`, `--md`, and `--privacy` output parity.
+  - Added two-tap `[Space]` baseline pinning and `[X]` quick compare in the TUI `HISTORY` table and `[Enter]` Run Details modal, opening a clean `COMPARE #A vs #B` modal with full-row `↑`/`↓` cursor scrolling, `←`/`→` Run B stepping, `[S]` A/B swap, `[Y]` Markdown copy, `[P]` Privacy Mode toggle, color-coded winner indicators, and width-aware delta fitting that drops clipped percentages cleanly at 80 columns (feedback from `@vinzify`).
+  - Added `assets/demo-compare.gif` and `assets/demo-compare.tape`, and updated Spotlight (`Ctrl+K`), `[?]` Help, `README.md`, and `man/blip.1`.
+- **CLI Shell Auto-Completion (`src/completions.rs`, [#23](https://github.com/picogeeks/blip/issues/23), [#92](https://github.com/picogeeks/blip/pull/92), requested by `@RVC2020`):**
+  - Added `--completions bash|zsh|fish|powershell` via `clap_complete` with fast offline dynamic completions (`<10 ms`, reading local catalogs and SQLite without touching the network) for `--server`, `--server-pin`, `--server-unpin`, `--server-remove`, `--country`, `--compare` (both arguments), and `--edit-note`.
+  - Hardened dynamic candidates against shell injection and terminal escape sequences, handled `--flag=value` forms on Bash 3.2+, and added SIGPIPE-safe output.
+  - Wired automatic completion installation into `install.sh` (including `--uninstall` and `--dry-run`), `packaging/homebrew/render_formula.sh`, and `install.ps1` (`$PROFILE` tip).
+- **Official Windows Scoop Bucket (`packaging/scoop/render_manifest.sh`, [#82](https://github.com/picogeeks/blip/issues/82), [#95](https://github.com/picogeeks/blip/pull/95), requested by `@kyoto-aircon`):**
+  - Created [`picogeeks/scoop-bucket`](https://github.com/picogeeks/scoop-bucket) and added `packaging/scoop/render_manifest.sh` plus an automated `update-scoop-bucket` job in `.github/workflows/release.yml` (mirroring `update-homebrew-tap`) that validates SHA-256 checksums, attaches `blip.json` to releases, and pushes manifest updates on every stable release.
+  - Added Scoop install/upgrade docs to `README.md` and `docs/RELEASING.md`, and added automated manifest renderer checks in `scripts/verify_release.py`.
+
+### Fixed & Improved
+- **Wide-Character & Emoji Note Wrapping ([#83](https://github.com/picogeeks/blip/pull/83), [#84](https://github.com/picogeeks/blip/issues/84), [#85](https://github.com/picogeeks/blip/pull/85)):**
+  - Switched note editor wrapping to terminal display cell width (CJK, fullwidth, emoji graphemes) while preserving character cursor offsets and advancing safely past graphemes wider than the row (contributed by `@vinzify`).
+  - Applied the same cell-width wrapping helper to `[Enter]` Run Details notes and enabled `cargo fmt --check` in CI.
+- **Dependencies & CI Workflow Hygiene ([#93](https://github.com/picogeeks/blip/pull/93)):**
+  - Upgraded `ratatui` (`0.30.2`), `crossterm` (`0.29.0`), `rusqlite` (`0.44.0`), `dirs` (`7.0.0`), and `webpki-roots` (`1.0.12`), and updated GitHub Actions workflows to the latest Node 24-ready releases (`checkout@v7`, `upload-artifact@v7`, `download-artifact@v8`, `upload-pages-artifact@v5`, `setup-node@v7`).
+- **Changelog & Methodology Maintenance ([#81](https://github.com/picogeeks/blip/pull/81), [#94](https://github.com/picogeeks/blip/pull/94)):**
+  - Added retroactive contributor credits, per-release `Contributions` and `Issues` sections, and an all-time `Contributors` section in `CHANGELOG.md` (with `extract_changelog_section` updated to stop at non-release `## ` headings).
+  - Published the CI-verified `v0.12.0` 3-stage benchmark ledger and documented `v0.12.0` 20 ms early 250 MB chunk scaling in `docs/methodology.md`.
+
+### Contributions
+- [`@vinzify`](https://github.com/vinzify): Wrap run notes by terminal display cell width and handle wide graphemes safely ([#83](https://github.com/picogeeks/blip/pull/83))
+
+### Issues
+- [`@RVC2020`](https://github.com/RVC2020): Shell auto-completion for `blip` flags, servers, countries, and runs ([#23](https://github.com/picogeeks/blip/issues/23))
+- [`@kyoto-aircon`](https://github.com/kyoto-aircon): Windows Scoop package availability ([#82](https://github.com/picogeeks/blip/issues/82))
+- [`@vinzify`](https://github.com/vinzify): 80-column comparison delta clipping feedback ([#86](https://github.com/picogeeks/blip/issues/86), [#88](https://github.com/picogeeks/blip/pull/88))
+
 ## [v0.12.0] - 2026-12-29
 
 ### Highlights
