@@ -83,9 +83,9 @@ blip --cli
 
 ![blip Notes, Export and Help workflow demo](assets/demo-workflow.gif)
 
-### Headless CLI & Output Formats (`--cli`, `--history --md`, `--simple`, `--json`)
+### Headless CLI, Shell Completions & Output Formats (`--completions`, `--compare`, `--cli`, `--simple`, `--json`)
 
-![blip CLI and output formats demo](assets/demo-cli.gif)
+![blip CLI, live shell auto-completion, and output formats demo](assets/demo-cli.gif)
 
 > Internet-facing recordings run in **Privacy Mode** (`--privacy`), so ISP, location, IPs, interface, VPN, and edge node are redacted; `demo-serve.gif` runs strictly against `127.0.0.1:5210` loopback. Regenerate them locally with [`./assets/record.sh`](assets/record.sh) (requires [VHS](https://github.com/charmbracelet/vhs) and `tmux`).
 
